@@ -7,8 +7,8 @@ from openpyxl.utils import get_column_letter
 
 from database import EmployeeLocalRegistry, EmployeeOffboarding, ShiftDefinition, AttendanceLog, SessionLocal
 
-from utils.stats_utils import compute_day_stats, parse_shift_window, FULL_DAY_LEAVE_CODES, determine_missing_tap, extract_lunch_swipes
 from features.employees.registry_service import SOURCE_LOG_ONLY
+from .day_calculation import calculate_day
 from .report_query import build_daily_summary_query
 
 
@@ -22,20 +22,6 @@ export_status = {
     "error": None
 }
 export_lock = threading.Lock()
-
-def _get_shift_meta(shift_code, rules_pool):
-    """Return (shift_category, is_night_shift) for a given shift_code.
-
-    shift_category values: 'NORMAL' | 'HOLIDAY' | 'ROTATION'
-    Defaults to ('NORMAL', False) when the code is not in rules_pool.
-    """
-    if rules_pool and shift_code:
-        code = shift_code.strip().upper()
-        for r in rules_pool:
-            if r.shift_code == code:
-                cat = (r.shift_category or "NORMAL").upper()
-                return cat, bool(r.is_night_shift)
-    return "NORMAL", False
 
 
 def _sheet1_indicators(view_mode: str):
@@ -131,132 +117,84 @@ def run_export_task(start_date: date, end_date: date, view_mode: str):
                 processed_data[emp_id] = {"days": {}, "name": row.emp_name, "department": row.department}
 
             effective_shift = row.shift
-            day_rules = rules_pool if row.assigned_shift is not None else ()
             full_emp_id = row.full_emp_id
-
             emp_m = emp_meta.get(emp_id)
-            department = getattr(row, 'department', None) or (emp_m.department if emp_m else None)
-            shift_window = parse_shift_window(
-                effective_shift, department, rules_pool=day_rules
-            )
-
-            # Initialization for row record
-            first_val, last_val = "-", "-"
-            std = ot = late = early = 0
-            night_subsidy = 0.0
-            hp = hr = ho = ht = hc = hk = 0.0
-            std_expected = shift_window['standard_hours']
-            workday_base = shift_window['workday_base']
-            note = ""
-
-            # Extract lunch info
-            day_taps = list(logs_by_emp_date.get((emp_id, w_date), []))
-            if shift_window.get('end_next_day'):
-                day_taps += logs_by_emp_date.get((emp_id, w_date + timedelta(days=1)), [])
-            if offboarded_without_taps:
-                day_taps = []
-            if not day_taps and row.tap_count >= 1:
-                day_taps = [row.first_tap] if row.tap_count == 1 else [row.first_tap, row.last_tap]
-            lunch_info = extract_lunch_swipes(
-                day_taps,
+            day = calculate_day(
                 work_date=w_date,
-                is_night_shift=shift_window.get('end_next_day', False),
+                shift_code=effective_shift,
+                department=row.department or (emp_m.department if emp_m else None),
+                rules_pool=rules_pool,
+                has_assigned_shift=row.assigned_shift is not None,
+                first_tap=row.first_tap,
+                last_tap=row.last_tap,
+                tap_count=row.tap_count,
+                output="excel",
+                lunch_logs=(
+                    logs_by_emp_date.get((emp_id, w_date), ()),
+                    logs_by_emp_date.get((emp_id, w_date + timedelta(days=1)), ()),
+                ),
+                offboarded_without_taps=offboarded_without_taps,
             )
-            lunch_out_str = lunch_info["lunch_out"].strftime("%H:%M") if lunch_info["lunch_out"] else "-"
-            lunch_in_str = lunch_info["lunch_in"].strftime("%H:%M") if lunch_info["lunch_in"] else "-"
-            lunch_dur_str = str(lunch_info["lunch_duration_minutes"]) if lunch_info["lunch_duration_minutes"] is not None else "-"
-            lunch_late_minutes = lunch_info["lunch_late_minutes"] if lunch_info["lunch_late_minutes"] is not None else "-"
-            lunch_status_str = lunch_info["lunch_status"]
-
-            if offboarded_without_taps:
-                std_expected = 0.0
-                note = "Không chấm công"
-            elif effective_shift.strip().upper() in FULL_DAY_LEAVE_CODES:
-                std = 0
-                ot = 0
-                late = 0
-                early = 0
-                note = effective_shift.strip().upper()
-                if row.tap_count >= 1: first_val = row.first_tap.strftime("%H:%M")
-                if row.tap_count >= 2: last_val = row.last_tap.strftime("%H:%M")
-                # Phase 15: Get standard hours and leave types for leave days
-                win = shift_window
-                std_expected = win.get('standard_hours', 8.0)
-                workday_base = win.get('workday_base', 8.0)
-                hp = win.get('leave_hours_p', 0.0)
-                hr = win.get('leave_hours_r', 0.0)
-                ho = win.get('leave_hours_o', 0.0)
-                ht = win.get('leave_hours_t', 0.0)
-                hc = win.get('leave_hours_c', 0.0)
-                hk = win.get('leave_hours_k', 0.0)
-            elif row.tap_count >= 1:
-                first_val = row.first_tap.strftime("%H:%M")
-                last_val = row.last_tap.strftime("%H:%M")
-                res_work, std, ot, late, early, hp, hr, ho, ht, hc, hk, night_subsidy, std_expected, workday_base = compute_day_stats(
-                    row.first_tap,
-                    row.last_tap,
-                    w_date,
-                    department,
-                    effective_shift,
-                    rules_pool=day_rules
-                )
-                # If only 1 tap, OR multiple taps but they are within 5 minutes (duplicate taps)
-                if row.tap_count == 1 or (row.last_tap - row.first_tap).total_seconds() < 300:
-                    note = determine_missing_tap(row.first_tap, w_date, effective_shift, department, day_rules)
-                    # Single tap: suppress the metric we cannot know
-                    if note == "Missing Check-out":
-                        early = 0   # don't know when they left
-                        last_val = "-"
-                    elif note == "Missing Check-in":
-                        late = 0    # don't know when they arrived
-                        first_val = "-"
-
-                    # If there's leave hours, we might want to suppress the "Missing" note
-                    # but we ALWAYS keep the '-' in first_val/last_val as requested.
-                    if (hp or hr or ho or ht or hc or hk):
-                        note = "" # Leave note will be handled by the shift code or general notes
-
+            lunch = day.lunch
+            assert lunch is not None
+            lunch_out = lunch["lunch_out"]
+            lunch_in = lunch["lunch_in"]
+            lunch_duration = lunch["lunch_duration_minutes"]
+            lunch_late = lunch["lunch_late_minutes"]
+            note = day.note
 
             if row.tap_count and row.status == SOURCE_LOG_ONLY and emp_id not in offboarded_ids:
                 note = f"Chưa xác minh hồ sơ nhân viên. {note}".strip()
 
             # ── Classify std/ot by shift_category (NORMAL / HOLIDAY / ROTATION)
             #    and day vs night shift. Logic unchanged — only routing results.
-            _cat, _ = _get_shift_meta(effective_shift, day_rules)
-            _is_night = shift_window['end_next_day']
-            _std_num = std if isinstance(std, (int, float)) else 0.0
-            _ot_num  = ot  if isinstance(ot,  (int, float)) else 0.0
             work_normal = work_holiday = work_rotation = 0.0
             ot_normal_day = ot_holiday_day = ot_rotation_day = 0.0
             ot_normal_night = ot_holiday_night = ot_rotation_night = 0.0
-            if _cat == "HOLIDAY":
-                work_holiday = _std_num
-                if _is_night: ot_holiday_night = _ot_num
-                else:         ot_holiday_day   = _ot_num
-            elif _cat == "ROTATION":
-                work_rotation = _std_num
-                if _is_night: ot_rotation_night = _ot_num
-                else:         ot_rotation_day   = _ot_num
-            else:  # NORMAL (default)
-                work_normal = _std_num
-                if _is_night: ot_normal_night = _ot_num
-                else:         ot_normal_day   = _ot_num
+            if day.shift_category == "HOLIDAY":
+                work_holiday = day.hours_standard
+                if day.is_night_shift:
+                    ot_holiday_night = day.hours_ot
+                else:
+                    ot_holiday_day = day.hours_ot
+            elif day.shift_category == "ROTATION":
+                work_rotation = day.hours_standard
+                if day.is_night_shift:
+                    ot_rotation_night = day.hours_ot
+                else:
+                    ot_rotation_day = day.hours_ot
+            else:
+                work_normal = day.hours_standard
+                if day.is_night_shift:
+                    ot_normal_night = day.hours_ot
+                else:
+                    ot_normal_day = day.hours_ot
 
             processed_data[emp_id]["days"][w_date] = {
-                "first": first_val, "last": last_val,
-                "lunch_out_str": lunch_out_str, "lunch_in_str": lunch_in_str,
-                "lunch_dur_str": lunch_dur_str, "lunch_status_str": lunch_status_str,
-                "lunch_late_minutes": lunch_late_minutes,
-                "std": std, "ot": ot, "late": late, "early": early,
+                "first": day.first_tap.strftime("%H:%M") if day.first_tap else "-",
+                "last": day.last_tap.strftime("%H:%M") if day.last_tap else "-",
+                "lunch_out_str": lunch_out.strftime("%H:%M") if lunch_out else "-",
+                "lunch_in_str": lunch_in.strftime("%H:%M") if lunch_in else "-",
+                "lunch_dur_str": str(lunch_duration) if lunch_duration is not None else "-",
+                "lunch_status_str": lunch["lunch_status"],
+                "lunch_late_minutes": lunch_late if lunch_late is not None else "-",
+                "std": day.hours_standard,
+                "ot": day.hours_ot,
+                "late": day.minutes_late,
+                "early": day.minutes_early_leave,
                 "shift": effective_shift,
                 "shift_code": effective_shift,
                 "note": note,
                 "offboarded_without_taps": offboarded_without_taps,
-                "night_subsidy": night_subsidy,
-                "std_expected": std_expected,
-                "workday_base": workday_base,
-                "hp": hp, "hr": hr, "ho": ho, "ht": ht, "hc": hc, "hk": hk,
-                # 9 cột phân loại
+                "night_subsidy": day.night_subsidy,
+                "std_expected": day.expected_hours,
+                "workday_base": day.workday_base,
+                "hp": day.hours_p,
+                "hr": day.hours_r,
+                "ho": day.hours_o,
+                "ht": day.hours_t,
+                "hc": day.hours_c,
+                "hk": day.hours_k,
                 "work_normal": work_normal, "work_holiday": work_holiday, "work_rotation": work_rotation,
                 "ot_normal_day": ot_normal_day, "ot_holiday_day": ot_holiday_day, "ot_rotation_day": ot_rotation_day,
                 "ot_normal_night": ot_normal_night, "ot_holiday_night": ot_holiday_night, "ot_rotation_night": ot_rotation_night,

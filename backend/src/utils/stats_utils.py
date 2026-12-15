@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, time
-from typing import Optional, List, Any
+from collections.abc import Sequence
+from typing import Optional, List, Any, TypedDict
 import math
 
 
@@ -205,11 +206,19 @@ def determine_missing_tap(tap_time, w_date, shift_code, department, rules_pool=N
         return "Missing Check-in/out"
 
 
+class LunchSwipes(TypedDict):
+    lunch_out: datetime | None
+    lunch_in: datetime | None
+    lunch_duration_minutes: int | None
+    lunch_late_minutes: int | None
+    lunch_status: str
+
+
 def extract_lunch_swipes(
-    taps: List[datetime],
+    taps: Sequence[datetime],
     work_date=None,
     is_night_shift: bool = False,
-) -> dict:
+) -> LunchSwipes:
     """
     Extract lunch break start (lunch_out) and return (lunch_in) from a list of datetime taps.
 

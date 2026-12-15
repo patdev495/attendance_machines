@@ -13,7 +13,7 @@ from sqlalchemy import and_, exists, or_, text
 from database import SessionLocal, EmployeeMetadata, EmployeeLocalRegistry, EmployeeDailyShifts, ShiftDefinition, AttendanceLog, EmployeeOffboarding
 from features.employees.registry_service import reconcile_employee_local_registry
 
-from utils.stats_utils import compute_day_stats, determine_missing_tap, parse_shift_window, extract_lunch_swipes
+from .day_calculation import calculate_day
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +38,6 @@ def process_summary_rows(
     Transform raw grouped SQLAlchemy rows into a list of summary dictionaries.
     Supports dynamic daily shift codes (Phase 13) and lunch monitoring (Phase 16).
     """
-    from utils.stats_utils import FULL_DAY_LEAVE_CODES
-
     if rules_pool is None:
         local_db = db or SessionLocal()
         try:
@@ -80,160 +78,64 @@ def process_summary_rows(
 
     summary_items = []
     for row in results:
-        first      = getattr(row, "first_tap", None)
-        last       = getattr(row, "last_tap", None)
-        count      = getattr(row, "tap_count", 0)
-        w_date     = getattr(row, "work_date", None)
-        emp_id     = getattr(row, "employee_id", None)
-        department = getattr(row, "department", None)
-        calculation_shift = shift_code_display = row.shift or "N"
-        day_rules = rules_pool if getattr(row, "assigned_shift", row.shift) is not None else ()
-
-        shift_window = parse_shift_window(
-            calculation_shift, department, rules_pool=day_rules
-        )
-
-        work_hours       = 0.0
-        minutes_late     = 0
-        minutes_early_lv = 0
-        note = ""
-
-        # Check if this is a full-day leave code (Even if they quet)
-        is_leave_code = calculation_shift.strip().upper() in FULL_DAY_LEAVE_CODES
-
-        lunch_fields = {}
+        work_date = getattr(row, "work_date", None)
+        employee_id = row.employee_id
+        shift_code = row.shift or "N"
+        lunch_logs = None
         if include_lunch:
-            taps_list = list(logs_lookup.get((emp_id, w_date), []))
-            if shift_window.get('end_next_day') and w_date:
-                taps_list += logs_lookup.get((emp_id, w_date + timedelta(days=1)), [])
-            if not taps_list:
-                taps_list = [tap for tap in dict.fromkeys((first, last)) if tap is not None]
-            lunch_fields = extract_lunch_swipes(
-                taps_list, work_date=w_date, is_night_shift=shift_window.get('end_next_day', False),
+            next_day = work_date + timedelta(days=1) if work_date else None
+            lunch_logs = (
+                logs_lookup.get((employee_id, work_date), ()),
+                logs_lookup.get((employee_id, next_day), ()),
             )
-
-        # 1. Handle Absent / No Taps
-        if not first or not last or count == 0:
-            window = shift_window
-            note_str = calculation_shift.strip().upper() if window['is_leave'] else "Vắng"
-            summary_items.append({
-                "employee_id": row.employee_id,
-                "full_emp_id": getattr(row, "full_emp_id", None),
-                "emp_name": getattr(row, "emp_name", None),
-                "attendance_date": w_date,
-                "first_tap": None,
-                "last_tap": None,
-                "tap_count": 0,
-                "work_hours": 0.0,
-                "hours_standard": 0.0,
-                "hours_ot": 0.0,
-                "hours_p": window.get('leave_hours_p', 0.0),
-                "hours_r": window.get('leave_hours_r', 0.0),
-                "hours_o": window.get('leave_hours_o', 0.0),
-                "hours_t": window.get('leave_hours_t', 0.0),
-                "hours_c": window.get('leave_hours_c', 0.0),
-                "hours_k": window.get('leave_hours_k', 0.0),
-                "workday_base": window.get('workday_base', 8.0),
-                "shift": shift_code_display,
-                "status": (row.status if hasattr(row, "status") and row.status else "Active"),
-                "note": note_str,
-                "work_status": "ABSENT" if note_str == "Vắng" else "LEAVE",
-                "minutes_late": 0,
-                "minutes_early_leave": 0,
-                "daily_shift_code": shift_code_display,
-                **lunch_fields,
-            })
-            continue
-
-        # 2. Handle known leave code with some quets
-        if is_leave_code:
-            window = shift_window
-            summary_items.append({
-                "employee_id": row.employee_id,
-                "emp_name": getattr(row, "emp_name", None),
-                "attendance_date": w_date,
-                "first_tap": first,
-                "last_tap": last,
-                "tap_count": count,
-                "work_hours": 0.0,
-                "hours_standard": 0.0,
-                "hours_ot": 0.0,
-                "hours_p": window.get('leave_hours_p', 0.0),
-                "hours_r": window.get('leave_hours_r', 0.0),
-                "hours_o": window.get('leave_hours_o', 0.0),
-                "hours_t": window.get('leave_hours_t', 0.0),
-                "hours_c": window.get('leave_hours_c', 0.0),
-                "hours_k": window.get('leave_hours_k', 0.0),
-                "workday_base": window.get('workday_base', 8.0),
-                "shift": shift_code_display,
-                "status": (row.status if hasattr(row, "status") and row.status else "Active"),
-                "note": calculation_shift.strip().upper(),
-                "work_status": "LEAVE",
-                "minutes_late": 0,
-                "minutes_early_leave": 0,
-                "daily_shift_code": shift_code_display,
-                **lunch_fields,
-            })
-            continue
-
-        # Logic: If all taps are before shift start, treat as Missing Out.
-        boundary_hour = 20 if shift_window['end_next_day'] else 8
-        is_double_checkin = (count > 1 and first != last and 
-                             last.date() == first.date() and 
-                             last.hour < boundary_hour)
-        
-        # compute_day_stats now returns 14 values
-        res_work, hours_standard, hours_ot, minutes_late, minutes_early_lv, hours_p, hours_r, hours_o, hours_t, hours_c, hours_k, night_subsidy, std_hours_shift, workday_base = compute_day_stats(
-            first, last, w_date, department, calculation_shift, rules_pool=day_rules
+        day = calculate_day(
+            work_date=work_date,
+            shift_code=shift_code,
+            department=getattr(row, "department", None),
+            rules_pool=rules_pool,
+            has_assigned_shift=getattr(row, "assigned_shift", row.shift) is not None,
+            first_tap=getattr(row, "first_tap", None),
+            last_tap=getattr(row, "last_tap", None),
+            tap_count=getattr(row, "tap_count", 0),
+            output="web",
+            lunch_logs=lunch_logs,
         )
-        
-        work_status = "OK"
-        if not (count > 1 and first != last and not is_double_checkin):
-            note = determine_missing_tap(first, w_date, calculation_shift, department, day_rules)
-            # Single tap: suppress the metric we cannot know and set the missing tap to None for UI
-            if note == "Missing Check-out":
-                minutes_early_lv = 0   # don't know when they left
-                last = None            # Hide the duplicate time on UI
-                work_status = "MISSING_WORK_OUT"
-            elif note == "Missing Check-in":
-                minutes_late = 0       # don't know when they arrived
-                first = None           # Hide the duplicate time on UI
-                work_status = "MISSING_WORK_IN"
-
         emp_name = getattr(row, "emp_name", None)
-        if not emp_name:
-            logger.debug(f"Missing name for employee_id: {row.employee_id}")
-
-        summary_items.append({
-            "employee_id": row.employee_id,
-            "full_emp_id": getattr(row, "full_emp_id", None),
+        item = {
+            "employee_id": employee_id,
             "emp_name": emp_name,
-            "attendance_date": w_date,
-            "first_tap": first,
-            "last_tap": last,
-            "tap_count": count,
-            "work_hours": hours_standard,
-            "hours_standard": hours_standard,
-            "hours_ot": hours_ot,
-
-            "hours_p": hours_p,
-            "hours_r": hours_r,
-            "hours_o": hours_o,
-            "hours_t": hours_t,
-            "hours_c": hours_c,
-            "hours_k": hours_k,
-            "shift": shift_code_display,
-            "status": (row.status if hasattr(row, "status") and row.status else "Active"),
-            "note": note,
-            "work_status": work_status,
-            "minutes_late": minutes_late,
-            "minutes_early_leave": minutes_early_lv,
-            "daily_shift_code": shift_code_display,
-            "night_subsidy": night_subsidy,
-            "standard_hours_shift": std_hours_shift,
-            "workday_base": workday_base,
-            **lunch_fields,
-        })
+            "attendance_date": work_date,
+            "first_tap": day.first_tap,
+            "last_tap": day.last_tap,
+            "tap_count": day.tap_count,
+            "work_hours": day.hours_standard,
+            "hours_standard": day.hours_standard,
+            "hours_ot": day.hours_ot,
+            "hours_p": day.hours_p,
+            "hours_r": day.hours_r,
+            "hours_o": day.hours_o,
+            "hours_t": day.hours_t,
+            "hours_c": day.hours_c,
+            "hours_k": day.hours_k,
+            "workday_base": day.workday_base,
+            "shift": shift_code,
+            "status": getattr(row, "status", None) or "Active",
+            "note": day.note,
+            "work_status": day.work_status,
+            "minutes_late": day.minutes_late,
+            "minutes_early_leave": day.minutes_early_leave,
+            "daily_shift_code": shift_code,
+        }
+        if day.work_status != "LEAVE" or day.tap_count == 0:
+            item["full_emp_id"] = getattr(row, "full_emp_id", None)
+        if day.work_status not in {"ABSENT", "LEAVE"}:
+            item["night_subsidy"] = day.night_subsidy
+            item["standard_hours_shift"] = day.expected_hours
+            if not emp_name:
+                logger.debug("Missing name for employee_id: %s", employee_id)
+        if day.lunch is not None:
+            item.update(day.lunch)
+        summary_items.append(item)
 
     return summary_items
 
