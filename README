@@ -1,2 +1,2 @@
 sau khi commit + deploy chạy
-ssh Admin@192.168.209.62 "cd /d D:\projects_production\NY_attendance_sys_new && git reset --hard origin/dev && git pull origin dev && C:\Users\Admin\.local\bin\uv sync && nssm restart ny-attendance-8005"
+ssh Admin@192.168.209.62 "cd /d D:\projects_production\NY_attendance_sys_new && copy /Y machines.txt ..\machines.txt.before-deploy && git fetch origin && git reset --hard origin/dev && copy /Y ..\machines.txt.before-deploy machines.txt && C:\Users\Admin\.local\bin\uv.exe sync && (net stop ny-attendance-8005 >NUL 2>&1 & net start ny-attendance-8005) && ping 127.0.0.1 -n 6 >NUL && curl.exe -fsS http://127.0.0.1:8005/ -o NUL && echo DEPLOY_OK"
