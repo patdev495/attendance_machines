@@ -41,6 +41,7 @@ def test_extract_lunch_swipes_missing_lunch_in():
     assert res["lunch_out"] == datetime(2026, 8, 5, 11, 30)
     assert res["lunch_in"] is None
     assert res["lunch_duration_minutes"] is None
+    assert res["lunch_late_minutes"] is None
     assert res["lunch_status"] == "MISSING_LUNCH_IN"
 
 def test_extract_lunch_swipes_no_lunch_swipe():
@@ -112,24 +113,27 @@ def test_extract_lunch_swipes_accepts_lunch_in_at_1301(work_date):
 
     assert res["lunch_in"] == datetime(2026, 8, 5, 13, 1)
     assert res["lunch_duration_minutes"] == 6
-    assert res["lunch_late_minutes"] == 1
-    assert res["lunch_status"] == "OK"
-
-
-def test_extract_lunch_swipes_records_subminute_late_return():
-    taps = [
-        datetime(2026, 8, 5, 11, 30),
-        datetime(2026, 8, 5, 13, 0, 59),
-        datetime(2026, 8, 5, 16, 30),
-    ]
-
-    res = extract_lunch_swipes(taps)
-
-    assert res["lunch_out"] == datetime(2026, 8, 5, 11, 30)
-    assert res["lunch_in"] == datetime(2026, 8, 5, 13, 0, 59)
-    assert res["lunch_duration_minutes"] == 90
     assert res["lunch_late_minutes"] == 0
     assert res["lunch_status"] == "OK"
+
+
+@pytest.mark.parametrize(("return_time", "duration", "overage"), [
+    (time(12, 29), 59, 0),
+    (time(12, 30), 60, 0),
+    (time(12, 30, 59), 60, 0),
+    (time(12, 31), 61, 1),
+])
+def test_extract_lunch_swipes_counts_whole_minutes_over_60(return_time, duration, overage):
+    work_date = date(2026, 8, 5)
+    taps = [
+        datetime(2026, 8, 5, 11, 30),
+        datetime.combine(work_date, return_time),
+    ]
+
+    res = extract_lunch_swipes(taps, work_date=work_date)
+
+    assert res["lunch_duration_minutes"] == duration
+    assert res["lunch_late_minutes"] == overage
 
 
 @pytest.mark.parametrize("work_date", [None, date(2026, 8, 5)])
@@ -167,7 +171,7 @@ def test_extract_lunch_swipes_uses_cross_midnight_window_for_night_shift():
     assert res["lunch_status"] == "OK"
 
 
-def test_extract_lunch_swipes_records_subminute_late_night_return():
+def test_extract_lunch_swipes_counts_whole_minutes_over_60_across_midnight():
     w_date = date(2026, 8, 5)
     taps = [
         datetime(2026, 8, 5, 23, 20),
@@ -177,7 +181,8 @@ def test_extract_lunch_swipes_records_subminute_late_night_return():
     res = extract_lunch_swipes(taps, work_date=w_date, is_night_shift=True)
 
     assert res["lunch_in"] == datetime(2026, 8, 6, 1, 0, 59)
-    assert res["lunch_late_minutes"] == 0
+    assert res["lunch_duration_minutes"] == 100
+    assert res["lunch_late_minutes"] == 40
     assert res["lunch_status"] == "OK"
 
 
@@ -205,7 +210,7 @@ def test_extract_lunch_swipes_night_window_includes_next_day_0101():
     res = extract_lunch_swipes(taps, work_date=w_date, is_night_shift=True)
 
     assert res["lunch_in"] == datetime(2026, 8, 6, 1, 1)
-    assert res["lunch_late_minutes"] == 1
+    assert res["lunch_late_minutes"] == 61
     assert res["lunch_status"] == "OK"
 
 

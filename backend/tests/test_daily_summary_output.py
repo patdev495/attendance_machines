@@ -62,6 +62,28 @@ def rows_by_employee(sheet):
     return {row[0]: dict(zip(headers, row, strict=True)) for row in rows}
 
 
+def test_web_and_excel_report_two_minutes_over_the_lunch_limit(client, db_session, download_report):
+    add_employee_day(
+        db_session,
+        "LUNCH-OVER",
+        [
+            datetime.combine(WORK_DATE, time(hour, minute))
+            for hour, minute in [(7, 40), (11, 18), (12, 20), (17, 4)]
+        ],
+    )
+    db_session.flush()
+
+    (item,) = read_report(client)["items"]
+    assert item["lunch_duration_minutes"] == 62
+    assert item["lunch_late_minutes"] == 2
+
+    overview, details, _ = download_report("both")
+    detail = rows_by_employee(details)["LUNCH-OVER"]
+    assert detail["Ăn trưa quá giờ (phút)"] == 2
+    indicators = {row[6]: row[7] for row in overview[1:] if row[0] == "LUNCH-OVER"}
+    assert indicators["Ăn trưa quá giờ (phút)"] == 2
+
+
 @pytest.mark.parametrize("view_mode", ["time", "hours", "both"])
 def test_web_and_excel_apply_two_hour_checkout_threshold(client, db_session, download_report, view_mode):
     for employee_id, times in {
@@ -251,8 +273,9 @@ def test_web_and_excel_report_leave_breaks_and_assigned_shift_totals(client, db_
     assert web["NIGHT-LUNCH-LAST"]["last_tap"] == "2026-11-26T01:01:00"
     assert web["NIGHT-LUNCH-LAST"]["minutes_early_leave"] == 239
     assert web["DAY"]["lunch_in"] == "2026-11-25T13:01:00"
+    assert web["DAY"]["lunch_late_minutes"] == 0
+    assert web["NIGHT"]["lunch_late_minutes"] == 31
     for employee_id in ("DAY", "NIGHT"):
-        assert web[employee_id]["lunch_late_minutes"] == 1
         assert web[employee_id]["hours_standard"] == 8
         assert web[employee_id]["hours_ot"] == 1.5
     assert web["NIGHT-BEFORE"]["work_status"] == "MISSING_WORK_OUT"
@@ -270,6 +293,8 @@ def test_web_and_excel_report_leave_breaks_and_assigned_shift_totals(client, db_
     assert details["NIGHT-LUNCH-LAST"]["Giờ Out"] == "01:01"
     assert details["NIGHT-LUNCH-LAST"]["Về sớm (phút)"] == 239
     assert details["DAY"]["Vào trưa"] == "13:01"
+    assert details["DAY"]["Ăn trưa quá giờ (phút)"] == 0
+    assert details["NIGHT"]["Ăn trưa quá giờ (phút)"] == 31
     assert details["NIGHT-BEFORE"]["Về sớm (phút)"] == 0
     assert details["NIGHT-BEFORE"]["Ghi chú"] == "Missing Check-out"
     assert details["LEAVE-SWIPE"]["Giờ Out"] == "-"

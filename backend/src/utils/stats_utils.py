@@ -214,6 +214,9 @@ class LunchSwipes(TypedDict):
     lunch_status: str
 
 
+LUNCH_LIMIT_MINUTES = 60
+
+
 def extract_lunch_swipes(
     taps: Sequence[datetime],
     work_date=None,
@@ -223,15 +226,15 @@ def extract_lunch_swipes(
     Extract lunch break start (lunch_out) and return (lunch_in) from a list of datetime taps.
 
     Rules:
-    1. Day shift window: 11:00-13:01 on work_date, with 13:00 as the
-       expected return time. Night shift window: 23:00 on work_date to
-       01:01 the next day, with 01:00 as the expected return time.
+    1. Day shift window: 11:00-13:01 on work_date.
+       Night shift window: 23:00 on work_date to 01:01 the next day.
     2. lunch_out: First tap inside the applicable window.
     3. lunch_in: Next tap in the same window where tap >= lunch_out + 5 min.
     4. lunch_status:
        - 'OK': Both lunch_out and lunch_in present.
        - 'MISSING_LUNCH_IN': lunch_out present, but no valid lunch_in.
        - 'NO_LUNCH_SWIPE': No tap in the applicable lunch window.
+    5. lunch_late_minutes: Whole minutes of lunch duration above 60 minutes.
     """
     if not taps:
         return {
@@ -247,16 +250,13 @@ def extract_lunch_swipes(
     if work_date is not None:
         if is_night_shift:
             window_start = datetime.combine(work_date, time(23, 0))
-            expected_return = datetime.combine(work_date + timedelta(days=1), time(1, 0))
             window_end = datetime.combine(work_date + timedelta(days=1), time(1, 1))
         else:
             window_start = datetime.combine(work_date, time(11, 0))
-            expected_return = datetime.combine(work_date, time(13, 0))
             window_end = datetime.combine(work_date, day_window_end)
     else:
         window_start = None
         window_end = None
-        expected_return = None
 
     lunch_out = None
     lunch_out_idx = -1
@@ -295,12 +295,7 @@ def extract_lunch_swipes(
 
     if lunch_in:
         duration_minutes = int((lunch_in - lunch_out).total_seconds() // 60)
-        if expected_return is None:
-            expected_return = datetime.combine(lunch_in.date(), time(13, 0))
-        late_minutes = max(
-            0,
-            int((lunch_in - expected_return).total_seconds() // 60),
-        )
+        late_minutes = max(0, duration_minutes - LUNCH_LIMIT_MINUTES)
         status = "OK"
     else:
         duration_minutes = None
