@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
 from utils.stats_utils import (
@@ -58,7 +58,7 @@ def calculate_day(
     """Calculate one Employee's day from grouped work taps and optional lunch Raw Logs.
 
     Lunch logs are supplied for the work date and the next calendar date.
-    The output selects the existing web or Excel rules for incomplete days.
+    The output selects the web or Excel representation for leave and notes.
     """
     day_rules = rules_pool if has_assigned_shift else ()
     window = parse_shift_window(shift_code, department, rules_pool=day_rules)
@@ -124,27 +124,26 @@ def calculate_day(
         night_subsidy, expected_hours, workday_base,
     ) = compute_day_stats(first_tap, last_tap, work_date, department, shift_code, rules_pool=day_rules)
 
-    if for_excel:
-        missing_tap = tap_count == 1 or (last_tap - first_tap).total_seconds() < 300
-    else:
-        boundary_hour = 20 if is_night_shift else 8
-        before_shift = last_tap.date() == first_tap.date() and last_tap.hour < boundary_hour
-        missing_tap = tap_count == 1 or first_tap == last_tap or before_shift
+    note = ""
+    single_tap = first_tap == last_tap
+    if single_tap:
+        note = determine_missing_tap(first_tap, work_date, shift_code, department, day_rules)
+    elif last_tap < datetime.combine(work_date, window["official_start"]) + timedelta(hours=2):
+        note = "Missing Check-out"
+        hours_standard = hours_ot = night_subsidy = 0.0
 
     work_status = "OK"
-    note = ""
-    if missing_tap:
-        note = determine_missing_tap(first_tap, work_date, shift_code, department, day_rules)
-        if note == "Missing Check-out":
-            last_tap = None
-            minutes_early_leave = 0
-            work_status = "MISSING_WORK_OUT"
-        elif note == "Missing Check-in":
-            first_tap = None
-            minutes_late = 0
-            work_status = "MISSING_WORK_IN"
-        if for_excel and any((hours_p, hours_r, hours_o, hours_t, hours_c, hours_k)):
-            note = ""
+    if note == "Missing Check-out":
+        last_tap = None
+        minutes_early_leave = 0
+        work_status = "MISSING_WORK_OUT"
+    elif note == "Missing Check-in":
+        first_tap = None
+        minutes_late = 0
+        work_status = "MISSING_WORK_IN"
+
+    if for_excel and single_tap and any((hours_p, hours_r, hours_o, hours_t, hours_c, hours_k)):
+        note = ""
 
     return DailyCalculation(
         first_tap=first_tap,
