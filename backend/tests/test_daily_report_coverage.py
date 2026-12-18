@@ -107,9 +107,9 @@ def test_export_download_has_same_employee_days_as_report(client, db_session, mo
     report = client.get("/api/daily-summary", params=period).json()["items"]
     response = client.post("/api/daily-summary/export", params={**period, "view_mode": "both"})
     assert response.status_code == 200
-    state = client.get("/api/daily-summary/export/status").json()
+    state = client.get("/api/daily-summary/export/status", params={"job_id": response.json()["job_id"]}).json()
     assert state["error"] is None
-    response = client.get("/api/daily-summary/export/download")
+    response = client.get("/api/daily-summary/export/download", params={"job_id": response.json()["job_id"]})
     assert response.status_code == 200
     with BytesIO(response.content) as content:
         workbook = load_workbook(content, read_only=True)

@@ -1,5 +1,6 @@
-import threading
+import logging
 import tempfile
+from pathlib import Path
 from datetime import date, timedelta
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, NamedStyle, PatternFill, Side
@@ -10,18 +11,10 @@ from database import EmployeeLocalRegistry, EmployeeOffboarding, ShiftDefinition
 from features.employees.registry_service import SOURCE_LOG_ONLY
 from .day_calculation import calculate_day
 from .report_query import build_daily_summary_query
+from .export_jobs import ExportCancelled
 
 
-export_status = {
-    "is_running": False,
-    "progress": 0,
-    "total": 0,
-    "current_step": "",
-    "cancel_requested": False,
-    "filename": None,
-    "error": None
-}
-export_lock = threading.Lock()
+logger = logging.getLogger(__name__)
 
 
 def _sheet1_indicators(view_mode: str):
@@ -73,33 +66,35 @@ def _sheet2_headers():
         "TC thường - ca đêm", "TC lễ - ca đêm", "TC luân phiên - ca đêm", "Ghi chú",
     ]
 
-def run_export_task(start_date: date, end_date: date, view_mode: str):
-    global export_status
-
-    db = SessionLocal()
+def run_export_task(start_date: date, end_date: date, view_mode: str, jobs, job_id: str):
+    db = None
+    wb = None
+    result_path = None
+    error = None
+    cancelled = False
     try:
-        with export_lock:
-            export_status.update({
-                "is_running": True, "progress": 0, "total": 0,
-                "current_step": "Fetching data...", "cancel_requested": False,
-                "filename": None, "error": None
-            })
+        jobs.checkpoint(job_id, "fetching", 0)
+        db = SessionLocal()
 
         # Pre-fetch shift rules for extreme performance
         rules_pool = db.query(ShiftDefinition).all()
-
-
+        jobs.checkpoint(job_id)
         results = build_daily_summary_query(db, start_date, end_date, include_offboarded_period=True).query.all()
+        jobs.checkpoint(job_id)
         emp_meta = {employee.employee_id: employee for employee in db.query(EmployeeLocalRegistry)}
+        jobs.checkpoint(job_id)
         offboarded_ids = {employee_id for (employee_id,) in db.query(EmployeeOffboarding.employee_id)}
+        jobs.checkpoint(job_id)
 
         # Pre-fetch all raw logs for the export date range
         raw_logs = db.query(AttendanceLog).filter(
             AttendanceLog.attendance_date >= start_date - timedelta(days=1),
             AttendanceLog.attendance_date <= end_date + timedelta(days=1)
         ).all()
+        jobs.checkpoint(job_id)
         logs_by_emp_date = {}
         for log in raw_logs:
+            jobs.checkpoint(job_id)
             log_date = log.attendance_time.date() if hasattr(log, "attendance_time") and log.attendance_time else getattr(log, "attendance_date", None)
             key = (log.employee_id, log_date)
             if key not in logs_by_emp_date:
@@ -107,9 +102,10 @@ def run_export_task(start_date: date, end_date: date, view_mode: str):
             logs_by_emp_date[key].append(log.attendance_time)
 
         processed_data = {}
-        with export_lock: export_status["current_step"] = "Preparing attendance statistics..."
+        jobs.checkpoint(job_id, "preparing", 10)
 
         for row in results:
+            jobs.checkpoint(job_id)
             emp_id = row.employee_id
             w_date = row.work_date
             offboarded_without_taps = emp_id in offboarded_ids and not row.tap_count
@@ -240,9 +236,7 @@ def run_export_task(start_date: date, end_date: date, view_mode: str):
         for cell in ws[1]:
             cell.style = "Attendance Header"
 
-        with export_lock:
-            export_status["total"] = len(sorted_emp_ids)
-            export_status["current_step"] = "Generating Sheet 1..."
+        jobs.checkpoint(job_id, "sheet1", 20)
 
         current_row = 2
         # Keep Sheet 1 indicator labels and values aligned across all view modes.
@@ -251,13 +245,10 @@ def run_export_task(start_date: date, end_date: date, view_mode: str):
         num_rows = len(all_indicators)
 
         for idx, emp_id in enumerate(sorted_emp_ids):
-            if export_status["cancel_requested"]:
-                with export_lock: export_status["is_running"] = False
-                return
+            jobs.checkpoint(job_id)
 
             if idx % 5 == 0:
-                with export_lock:
-                    export_status["progress"] = int((idx / len(sorted_emp_ids)) * 50)
+                jobs.checkpoint(job_id, progress=20 + int((idx / len(sorted_emp_ids)) * 30))
 
             emp_data_info = processed_data[emp_id]
             emp_data = emp_data_info["days"]
@@ -294,7 +285,7 @@ def run_export_task(start_date: date, end_date: date, view_mode: str):
                     ws.cell(row=current_row+i, column=col, value=value).style = "Attendance Data"
             current_row += num_rows
 
-        with export_lock: export_status["current_step"] = "Generating Sheet 2..."
+        jobs.checkpoint(job_id, "sheet2", 50)
         ws2 = wb.create_sheet(title="Thông tin chi tiết")
         # Added "Ngày vào làm" & Lunch Monitoring columns to Sheet 2
         ws2.append(_sheet2_headers())
@@ -304,12 +295,10 @@ def run_export_task(start_date: date, end_date: date, view_mode: str):
 
         ws2_row = 2
         for idx, emp_id in enumerate(sorted_emp_ids):
-            if export_status["cancel_requested"]:
-                with export_lock: export_status["is_running"] = False
-                return
+            jobs.checkpoint(job_id)
 
             if idx % 10 == 0:
-                with export_lock: export_status["progress"] = 50 + int((idx / len(sorted_emp_ids)) * 50)
+                jobs.checkpoint(job_id, progress=50 + int((idx / len(sorted_emp_ids)) * 25))
 
             emp_info = processed_data[emp_id]
             emp_m = emp_meta.get(emp_id)
@@ -346,7 +335,7 @@ def run_export_task(start_date: date, end_date: date, view_mode: str):
 
                 ws2_row += 1
 
-        with export_lock: export_status["current_step"] = "Generating Sheet 3 (Summary)..."
+        jobs.checkpoint(job_id, "sheet3", 75)
         ws3_title = f"Bảng công {start_date.strftime('%d.%m')}-{end_date.strftime('%d.%m')}"
         ws3 = wb.create_sheet(title=ws3_title[:31]) # Excel sheet names are limited to 31 chars
 
@@ -365,6 +354,7 @@ def run_export_task(start_date: date, end_date: date, view_mode: str):
             cell.style = "Attendance Header"
 
         for row_idx, emp_id in enumerate(sorted_emp_ids, start=2):
+            jobs.checkpoint(job_id)
             emp_info = processed_data[emp_id]
             emp_m = emp_meta.get(emp_id)
 
@@ -430,6 +420,7 @@ def run_export_task(start_date: date, end_date: date, view_mode: str):
                 ws3.cell(row=row_idx, column=col_idx, value=value).style = "Attendance Data"
 
         for sheet in [ws, ws2, ws3]:
+            jobs.checkpoint(job_id, "formatting", 90)
             for col_idx in range(1, sheet.max_column + 1):
                 column_letter = get_column_letter(col_idx)
                 max_length = 0
@@ -442,15 +433,27 @@ def run_export_task(start_date: date, end_date: date, view_mode: str):
                 adjusted_width = (max_length + 4) * 1.1
                 sheet.column_dimensions[column_letter].width = min(adjusted_width, 60)
 
-        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".xlsx", prefix="Attendance_Export_Temp_")
-        wb.save(tmp.name)
-        with export_lock:
-            export_status.update({"is_running": False, "progress": 100, "filename": tmp.name, "current_step": "Ready for download"})
-
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        with export_lock:
-            export_status.update({"is_running": False, "error": str(e)})
+        jobs.checkpoint(job_id, "saving", 95)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".xlsx", prefix="Attendance_Export_Temp_") as tmp:
+            result_path = Path(tmp.name)
+        wb.save(result_path)
+        jobs.checkpoint(job_id)
+    except ExportCancelled:
+        cancelled = True
+    except Exception:
+        logger.exception("Daily Summary export %s failed", job_id)
+        error = "export_failed"
     finally:
-        db.close()
+        for resource in (wb, db):
+            if resource is not None:
+                try:
+                    resource.close()
+                except Exception:
+                    logger.exception("Could not close export resource for %s", job_id)
+                    error = "export_failed"
+        if result_path is not None and (error or cancelled):
+            jobs.discard(result_path)
+            result_path = None
+        published = jobs.finish(job_id, error=error, cancelled=cancelled, path=result_path)
+        if result_path is not None and not published:
+            jobs.discard(result_path)

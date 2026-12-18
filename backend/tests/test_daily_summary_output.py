@@ -42,7 +42,7 @@ def download_report(client, db_session, monkeypatch):
     def download(view_mode):
         response = client.post("/api/daily-summary/export", params={**PERIOD, "view_mode": view_mode})
         assert response.status_code == 200
-        response = client.get("/api/daily-summary/export/download")
+        response = client.get("/api/daily-summary/export/download", params={"job_id": response.json()["job_id"]})
         assert response.status_code == 200
         with BytesIO(response.content) as content:
             workbook = load_workbook(content, read_only=True)

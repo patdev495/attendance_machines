@@ -1,3 +1,6 @@
-# Pydantic schemas for daily_summary feature - implemented in upcoming phase
+# Shared request vocabulary for Daily Summary export.
 from pydantic import BaseModel
+from typing import Literal
+
+ExportMode = Literal["time", "hours", "both"]
 

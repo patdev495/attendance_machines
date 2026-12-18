@@ -1,14 +1,14 @@
-import os
 import io
 import logging
+import anyio
 from itertools import batched
 from fastapi import APIRouter, Depends, Query, HTTPException, BackgroundTasks, UploadFile, File
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc
-from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 from typing import Optional
-from datetime import date, datetime
 
 from database import get_db, AttendanceLog, EmployeeLocalRegistry, EmployeeMetadata, ShiftDefinition
 from features.employees.registry_service import SOURCE_LOG_ONLY, employee_search_filter
@@ -16,7 +16,9 @@ from utils.date_utils import parse_date_robust
 
 from .service import process_summary_rows, sync_employees_full, sync_status, status_lock
 from .employee_verification import verify_report_employees
-from .export_service import export_status, export_lock, run_export_task
+from .export_service import run_export_task
+from .export_jobs import ExportJobs, ExportError, get_export_jobs
+from .schema import ExportMode
 from .report_query import (
     build_daily_summary_query,
     build_log_work_date_subquery,
@@ -167,8 +169,9 @@ def start_export(
     background_tasks: BackgroundTasks,
     start_date: str = Query(...),
     end_date: str = Query(...),
-    view_mode: str = Query(..., description="'time', 'hours', or 'both'"),
+    view_mode: ExportMode = Query(...),
     db: Session = Depends(get_db),
+    jobs: ExportJobs = Depends(get_export_jobs),
 ):
     try:
         parsed_start = parse_date_robust(start_date)
@@ -179,45 +182,80 @@ def start_export(
     if parsed_start is None or parsed_end is None or parsed_start > parsed_end:
         raise HTTPException(status_code=400, detail="A valid start date and end date are required.")
 
-    with export_lock:
-        if export_status["is_running"]:
-            return {"message": "Export already running", "status": export_status}
-    background_tasks.add_task(run_export_task, parsed_start, parsed_end, view_mode)
+    try:
+        accepted = jobs.reserve(parsed_start, parsed_end, view_mode)
+    except ExportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code})
+    background_tasks.add_task(run_export_task, parsed_start, parsed_end, view_mode, jobs, accepted["job_id"])
     background_tasks.add_task(verify_report_employees, db.get_bind(), parsed_start, parsed_end)
-    return {"message": "Export started"}
+    return ExportStartResponse(jsonable_encoder(accepted), background=background_tasks)
+
+
+class ExportStartResponse(JSONResponse):
+    """An admitted export remains owned even if its HTTP response is lost."""
+
+    async def __call__(self, scope, receive, send):
+        background = self.background
+        self.background = None
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if background is not None:
+                with anyio.CancelScope(shield=True):
+                    await background()
 
 @router.get("/export/status")
-def get_export_status():
-    with export_lock:
-        return export_status
+def get_export_status(job_id: str = Query(...), jobs: ExportJobs = Depends(get_export_jobs)):
+    try:
+        return jobs.status(job_id)
+    except ExportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code})
 
 @router.get("/export/download")
-def download_export():
-    with export_lock:
-        if not export_status["filename"] or not os.path.exists(export_status["filename"]):
-            raise HTTPException(status_code=404, detail="File not ready")
-        filepath = export_status["filename"]
-        export_status["filename"] = None
-
-    download_name = f"Attendance_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+def download_export(job_id: str = Query(...), jobs: ExportJobs = Depends(get_export_jobs)):
+    try:
+        job = jobs.status(job_id)
+        filepath = jobs.claim_download(job_id)
+    except ExportError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code})
+    download_name = f"Attendance_{job['start_date']:%Y%m%d}_{job['end_date']:%Y%m%d}.xlsx"
     headers = {
         "Content-Disposition": f'inline; filename="{download_name}"',
-        "Access-Control-Expose-Headers": "Content-Disposition"
+        "Access-Control-Expose-Headers": "Content-Disposition",
+        "Cache-Control": "no-store",
     }
-    return FileResponse(
+    return ExportFileResponse(
         filepath,
+        jobs=jobs, job_id=job_id,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers=headers,
-        background=BackgroundTask(lambda: os.remove(filepath))
     )
 
+
+class ExportFileResponse(FileResponse):
+    """A claimed result is consumed even when its HTTP transfer is interrupted."""
+
+    def __init__(self, *args, jobs, job_id, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.jobs = jobs
+        self.job_id = job_id
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await run_in_threadpool(self.jobs.consume, self.job_id)
+
 @router.post("/export/cancel")
-def cancel_export():
-    with export_lock:
-        if export_status["is_running"]:
-            export_status["cancel_requested"] = True
-            return {"message": "Cancel requested"}
-        return {"message": "Export not running"}
+def cancel_export(job_id: str = Query(...), jobs: ExportJobs = Depends(get_export_jobs)):
+    try:
+        return jobs.cancel(job_id)
+    except ExportError as exc:
+        detail = {"code": exc.code}
+        if exc.state is not None:
+            detail["state"] = exc.state
+        raise HTTPException(status_code=exc.status_code, detail=detail)
 
 @router.post("/sync-excel")
 async def sync_excel(background_tasks: BackgroundTasks, file: Optional[UploadFile] = File(None)):

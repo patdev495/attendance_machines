@@ -26,15 +26,19 @@
             <div class="spinner-sm" v-else></div>
             <span>{{ exporting ? $t('attendance.export.exporting') : $t('attendance.export.btn') }}</span>
           </button>
+          <button v-if="exportStore.canCancel || exportStore.job?.state === 'cancelling'"
+            class="btn btn-danger" :disabled="!exportStore.canCancel" @click="exportStore.cancel()">
+            {{ $t('export.lifecycle.cancel_button') }}
+          </button>
         </div>
       </div>
     </div>
 
     <!-- Export Loading Banner -->
-    <div v-if="exporting" class="status-banner sync-banner anim-up">
+    <div v-if="exportStore.job || exportStore.error || exporting" class="status-banner sync-banner anim-up" role="status">
       <div class="banner-content">
-        <div class="spinner-sm"></div>
-        <span>{{ $t('attendance.export.status_banner', { step: exportStatus.current_step, progress: exportStatus.progress }) }}</span>
+        <div v-if="exporting" class="spinner-sm"></div>
+        <span>{{ exportStore.error || exportStore.currentStep }} <template v-if="exporting">({{ exportStore.progress }}%)</template></span>
       </div>
     </div>
 
@@ -89,6 +93,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useNotificationStore } from '@/stores/notification'
+import { useExportStore } from '@/stores/export'
 import { createBackgroundOperation } from '@/composables/useBackgroundOperation.js'
 import AppModal from '@/components/shared/AppModal.vue'
 import { dailySummaryApi } from './api'
@@ -105,9 +110,9 @@ const notify = useNotificationStore()
 
 const items = ref([])
 const loading = ref(false)
-const exporting = ref(false)
+const exportStore = useExportStore()
+const exporting = computed(() => exportStore.isRunning)
 const exportMode = ref('both')
-const exportStatus = ref({})
 const selectedDetail = ref(null)
 const detailLogs = ref([])
 const detailLoading = ref(false)
@@ -192,46 +197,16 @@ const handleViewDetail = async (item) => {
   }
 }
 
-const exportOperation = createBackgroundOperation({
-  getStatus: dailySummaryApi.getExportStatus,
-  intervalMs: 1500,
-  requireRunningBeforeComplete: true,
-  maxInitialStalePolls: 2,
-  onStatus(status) {
-    exportStatus.value = status
-  },
-  onError(status) {
-    exporting.value = false
-    notify.error(t('attendance.export.error_prefix') + ': ' + status.error)
-  },
-  onComplete(status) {
-    exporting.value = false
-    if (status.progress === 100) {
-      dailySummaryApi.downloadExport()
-    }
-  },
-  onPollError(e) {
-    console.error('Export poll error', e)
-  },
-})
-
 const triggerExport = async () => {
   if (!filters.start_date || !filters.end_date) {
     notify.warn(t('export.error_missing_dates'))
     return
   }
-  try {
-    await dailySummaryApi.startExport({
-      start_date: filters.start_date,
-      end_date: filters.end_date,
-      view_mode: exportMode.value
-    })
-    exporting.value = true
-    exportOperation.startPolling({ immediate: true })
-  } catch (e) {
-    notify.error(t('export.error_failed') + ': ' + e.message)
-    exporting.value = false
-  }
+  await exportStore.start({
+    start_date: filters.start_date,
+    end_date: filters.end_date,
+    view_mode: exportMode.value,
+  })
 }
 
 const syncOperation = createBackgroundOperation({
@@ -297,7 +272,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   summaryRequestController?.abort()
-  exportOperation.dispose()
   syncOperation.dispose()
 })
 </script>

@@ -521,7 +521,33 @@
     "starting": "Đang khởi tạo...",
     "cancelled": "Đã hủy xuất file.",
     "error_missing_dates": "Vui lòng chọn Từ ngày và Đến ngày trước khi xuất Excel.",
-    "error_failed": "Lỗi khi bắt đầu xuất Excel"
+    "error_failed": "Lỗi khi bắt đầu xuất Excel",
+    "busy": "Một lần xuất khác đang chạy. Vui lòng thử lại sau.",
+    "lifecycle": {
+      "checking": "Đang kiểm tra trạng thái xuất…",
+      "accepted": "Đã nhận yêu cầu xuất.",
+      "cancelling": "Đang hủy xuất…",
+      "cancelled": "Đã hủy xuất.",
+      "ready": "Tệp Excel đã sẵn sàng.",
+      "downloading": "Đang tải tệp Excel…",
+      "consumed": "Đã bàn giao tệp Excel.",
+      "expired": "Kết quả đã hết hạn. Vui lòng xuất lại.",
+      "failed": "Xuất Excel thất bại. Vui lòng thử lại.",
+      "not_found": "Lần xuất này không còn khả dụng. Vui lòng xuất lại.",
+      "download_failed": "Lượt tải bị gián đoạn. Vui lòng tạo lần xuất mới.",
+      "reconnecting": "Mất kết nối. Đang kết nối lại…",
+      "steps": {
+        "fetching": "Đang đọc dữ liệu chấm công…",
+        "preparing": "Đang chuẩn bị thống kê chấm công…",
+        "sheet1": "Đang chuẩn bị bảng chấm công tổng quan…",
+        "sheet2": "Đang chuẩn bị chi tiết chấm công…",
+        "sheet3": "Đang tính tổng kỳ…",
+        "formatting": "Đang định dạng bảng tính Excel…",
+        "saving": "Đang lưu tệp Excel…"
+      },
+      "cancel_button": "Hủy xuất",
+      "cancel_failed": "Chưa gửi được yêu cầu hủy. Đang kiểm tra trạng thái…"
+    }
   },
   "sync": {
     "progress_label": "Đồng bộ",

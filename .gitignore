@@ -30,4 +30,6 @@ backend/logs/
 # backend/static/ (Removed to allow pushing build artifacts to Render)
 backend/__pycache__/
 scratch/
+frontend/test-results/
+frontend/playwright-report/
 *.tar

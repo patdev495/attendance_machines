@@ -63,7 +63,7 @@ def test_downloaded_daily_summary_centers_and_borders_all_sheets(client, db_sess
         "start_date": work_date.isoformat(), "end_date": work_date.isoformat(), "view_mode": "both",
     })
     assert response.status_code == 200
-    download = client.get("/api/daily-summary/export/download")
+    download = client.get("/api/daily-summary/export/download", params={"job_id": response.json()["job_id"]})
     assert download.status_code == 200
 
     workbook = load_workbook(BytesIO(download.content))
@@ -106,7 +106,7 @@ def test_downloaded_report_applies_default_day_shifts_to_all_employee_sources(cl
         "start_date": work_date.isoformat(), "end_date": work_date.isoformat(), "view_mode": "both",
     })
     assert response.status_code == 200
-    download = client.get("/api/daily-summary/export/download")
+    download = client.get("/api/daily-summary/export/download", params={"job_id": response.json()["job_id"]})
     assert download.status_code == 200
 
     with BytesIO(download.content) as content:

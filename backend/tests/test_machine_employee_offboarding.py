@@ -118,7 +118,7 @@ def test_export_includes_full_period_for_offboarded_employee_only_when_they_tapp
             "start_date": start, "end_date": end, "view_mode": "both",
         })
         assert response.status_code == 200
-        download = client.get("/api/daily-summary/export/download")
+        download = client.get("/api/daily-summary/export/download", params={"job_id": response.json()["job_id"]})
         assert download.status_code == 200
         with BytesIO(download.content) as data:
             workbook = load_workbook(data)

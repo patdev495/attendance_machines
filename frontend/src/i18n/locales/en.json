@@ -520,7 +520,33 @@
     "starting": "Starting...",
     "cancelled": "Export cancelled.",
     "error_missing_dates": "Please select Start Date and End Date before exporting Excel.",
-    "error_failed": "Failed to start Excel export"
+    "error_failed": "Failed to start Excel export",
+    "busy": "Another export is running. Please try again later.",
+    "lifecycle": {
+      "checking": "Checking export status…",
+      "accepted": "Export accepted.",
+      "cancelling": "Cancelling export…",
+      "cancelled": "Export cancelled.",
+      "ready": "Export ready.",
+      "downloading": "Downloading export…",
+      "consumed": "Export file handed off.",
+      "expired": "The export has expired. Please export again.",
+      "failed": "Export failed. Please try again.",
+      "not_found": "This export is no longer available. Please export again.",
+      "download_failed": "The download was interrupted. Please create a new export.",
+      "reconnecting": "Connection lost. Reconnecting…",
+      "steps": {
+        "fetching": "Reading attendance data…",
+        "preparing": "Preparing attendance statistics…",
+        "sheet1": "Preparing the attendance overview…",
+        "sheet2": "Preparing attendance details…",
+        "sheet3": "Preparing period totals…",
+        "formatting": "Formatting the Excel workbook…",
+        "saving": "Saving the Excel workbook…"
+      },
+      "cancel_button": "Cancel export",
+      "cancel_failed": "Could not request cancellation. Checking export status…"
+    }
   },
   "sync": {
     "progress_label": "Sync",

@@ -512,7 +512,33 @@
     "starting": "正在开始...",
     "cancelled": "已取消导出。",
     "error_missing_dates": "请在导出 Excel 之前选择开始日期和结束日期。",
-    "error_failed": "开始导出 Excel 失败"
+    "error_failed": "开始导出 Excel 失败",
+    "busy": "另一个导出正在进行，请稍后重试。",
+    "lifecycle": {
+      "checking": "正在检查导出状态…",
+      "accepted": "已接受导出请求。",
+      "cancelling": "正在取消导出…",
+      "cancelled": "已取消导出。",
+      "ready": "Excel 文件已准备就绪。",
+      "downloading": "正在下载 Excel 文件…",
+      "consumed": "Excel 文件已交付。",
+      "expired": "导出结果已过期，请重新导出。",
+      "failed": "导出失败，请重试。",
+      "not_found": "此次导出已不可用，请重新导出。",
+      "download_failed": "下载已中断，请重新导出。",
+      "reconnecting": "连接已断开，正在重新连接…",
+      "steps": {
+        "fetching": "正在读取考勤数据…",
+        "preparing": "正在准备考勤统计…",
+        "sheet1": "正在准备考勤概览…",
+        "sheet2": "正在准备考勤明细…",
+        "sheet3": "正在计算期间汇总…",
+        "formatting": "正在设置 Excel 格式…",
+        "saving": "正在保存 Excel 文件…"
+      },
+      "cancel_button": "取消导出",
+      "cancel_failed": "无法请求取消，正在检查导出状态…"
+    }
   },
   "sync": {
     "progress_label": "同步",

@@ -26,16 +26,16 @@ export const dailySummaryApi = {
     return axios.post(`${API_BASE}/export`, null, { params })
   },
   
-  getExportStatus() {
-    return axios.get(`${API_BASE}/export/status`)
+  getExportStatus(jobId, signal) {
+    return axios.get(`${API_BASE}/export/status`, { params: { job_id: jobId }, signal })
   },
   
-  downloadExport() {
-    window.location.href = `${API_BASE}/export/download`
+  downloadExport(jobId) {
+    return axios.get(`${API_BASE}/export/download`, { params: { job_id: jobId }, responseType: 'blob' })
   },
   
-  cancelExport() {
-    return axios.post(`${API_BASE}/export/cancel`)
+  cancelExport(jobId) {
+    return axios.post(`${API_BASE}/export/cancel`, null, { params: { job_id: jobId } })
   },
   
   syncExcel(file) {
