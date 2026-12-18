@@ -30,6 +30,7 @@ from .service import (
     bulk_push_status
 )
 from .registry_service import filter_registry_by_employee_search, mark_employees_log_only
+from .search import EmployeeSearchMode
 from features.machines.service import (
     get_biometric_coverage, 
     run_bulk_delete_on_machines,
@@ -66,10 +67,11 @@ def list_employees(
     search: Optional[str] = None, 
     source_status: Optional[str] = None,
     order: str = 'asc',
+    search_mode: EmployeeSearchMode = EmployeeSearchMode.CONTAINS,
     db: Session = Depends(get_db)
 ):
     query = db.query(EmployeeLocalRegistry)
-    query = filter_registry_by_employee_search(query, db, search)
+    query = filter_registry_by_employee_search(query, db, search, search_mode)
         
     if source_status:
         query = query.filter(EmployeeLocalRegistry.source_status == source_status)
@@ -106,10 +108,11 @@ def trigger_update_registry(background_tasks: BackgroundTasks, db: Session = Dep
 def export_employees(
     search: Optional[str] = None, 
     source_status: Optional[str] = None,
+    search_mode: EmployeeSearchMode = EmployeeSearchMode.CONTAINS,
     db: Session = Depends(get_db)
 ):
     from datetime import datetime
-    output = export_employees_to_excel(db, search, source_status)
+    output = export_employees_to_excel(db, search, source_status, search_mode=search_mode)
     filename = f"Employees_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
     return StreamingResponse(
         output,

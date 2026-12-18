@@ -3,12 +3,13 @@
 import logging
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import delete, func, insert, literal, or_, select, true, update
+from sqlalchemy import and_, delete, func, insert, literal, or_, select, true, update
 from sqlalchemy.orm import Session
 
 from database import DailySummaryCoverage as Coverage, DailySummaryFact as Fact
 from database import EmployeeLocalRegistry, EmployeeMetadata, ShiftDefinition
-from features.employees.registry_service import SOURCE_LOG_ONLY
+from features.employees.registry_service import SOURCE_LOG_ONLY, matching_employee_ids
+from features.employees.search import EmployeeSearchMode, employee_code_filter
 
 from .report_query import build_daily_summary_query
 from .service import process_summary_rows
@@ -108,7 +109,7 @@ def ready_revisions(db, start, end):
 
 def load_stored_page(db, start, end, *, page, size, machine_ip, shift,
                      department, status, min_hours, max_hours, only_missing,
-                     late_arrival, early_departure):
+                     late_arrival, early_departure, employee_search="", search_mode=EmployeeSearchMode.CONTAINS):
     revisions = ready_revisions(db, start, end)
     if revisions is None:
         return None
@@ -124,6 +125,14 @@ def load_stored_page(db, start, end, *, page, size, machine_ip, shift,
     ).outerjoin(EmployeeLocalRegistry, Fact.employee_id == EmployeeLocalRegistry.employee_id).outerjoin(
         EmployeeMetadata, Fact.employee_id == EmployeeMetadata.employee_id,
     ).filter(Fact.work_date.between(start, end))
+    if employee_search:
+        matches = matching_employee_ids(db, employee_search, search_mode)
+        # Direct code matches produce rows only from Raw Logs and assigned daily shifts.
+        has_logs_or_roster = or_(Fact.tap_count > 0, Fact.daily_shift_code.is_not(None))
+        query = query.filter(or_(
+            Fact.employee_id.in_(select(matches.c.employee_id)),
+            and_(employee_code_filter(db, Fact.employee_id, employee_search, search_mode), has_logs_or_roster),
+        ))
     if machine_ip:
         query = query.filter(Fact.machine_ip == machine_ip)
     if shift:

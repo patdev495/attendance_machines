@@ -12,7 +12,8 @@ from database import (
     EmployeeOffboarding,
     ShiftDefinition,
 )
-from features.employees.registry_service import SOURCE_EXCEL_SYNCED, SOURCE_LOG_ONLY, employee_keyword_query
+from features.employees.registry_service import SOURCE_EXCEL_SYNCED, SOURCE_LOG_ONLY, matching_employee_ids, normalize_employee_id
+from features.employees.search import EmployeeSearchMode, employee_code_filter
 
 from utils.stats_utils import WORKSHOP_ONE_DEPARTMENT
 
@@ -67,6 +68,7 @@ def build_log_work_date_subquery(
     date_padding_days: int = 0,
     employee_ids=None,
     employee_search: Optional[str] = None,
+    search_mode: EmployeeSearchMode = EmployeeSearchMode.CONTAINS,
     name: str = "base_calc",
 ):
     today_shift = aliased(EmployeeDailyShifts)
@@ -146,7 +148,7 @@ def build_log_work_date_subquery(
         log_filter.append(
             or_(
                 AttendanceLog.employee_id.in_(select(employee_ids.c.employee_id)),
-                AttendanceLog.employee_id.ilike(f"%{employee_search.strip()}%"),
+                employee_code_filter(db, AttendanceLog.employee_id, employee_search, search_mode),
             )
         )
     if log_filter:
@@ -173,6 +175,7 @@ def build_roster_subquery(
     employee_ids=None,
     employee_search: Optional[str] = None,
     name: str = "roster",
+    search_mode: EmployeeSearchMode = EmployeeSearchMode.CONTAINS,
 ):
     query = db.query(
         EmployeeDailyShifts.employee_id,
@@ -187,26 +190,10 @@ def build_roster_subquery(
         query = query.filter(
             or_(
                 EmployeeDailyShifts.employee_id.in_(select(employee_ids.c.employee_id)),
-                EmployeeDailyShifts.employee_id.ilike(f"%{employee_search.strip()}%"),
+                employee_code_filter(db, EmployeeDailyShifts.employee_id, employee_search, search_mode),
             )
         )
     return query.subquery(name)
-
-
-def build_matching_employee_ids_subquery(db: Session, employee_search: Optional[str]):
-    """Return only Employee IDs matching the Daily Summary search input.
-
-    This is deliberately shared by every source query so an Employee search
-    constrains Raw Logs, roster rows, and registry-generated dates before any
-    expensive aggregation or union takes place.
-    """
-    if not employee_search or not employee_search.strip():
-        return None
-
-    words = employee_search.split()
-    registry_ids = employee_keyword_query(db, EmployeeLocalRegistry, words)
-    metadata_ids = employee_keyword_query(db, EmployeeMetadata, words)
-    return registry_ids.union(metadata_ids).cte("matching_employee_ids")
 
 
 def build_daily_summary_query(
@@ -216,20 +203,23 @@ def build_daily_summary_query(
     employee_search: Optional[str] = None,
     *,
     include_offboarded_period: bool = False,
+    search_mode: EmployeeSearchMode = EmployeeSearchMode.CONTAINS,
 ) -> DailySummaryQueryParts:
-    matching_employee_ids = build_matching_employee_ids_subquery(db, employee_search)
+    employee_search = normalize_employee_id(employee_search)
+    matched_ids = matching_employee_ids(db, employee_search, search_mode) if employee_search else None
     base_calc_sub = build_log_work_date_subquery(
         db,
         start_date,
         end_date,
         include_machine_ip=True,
         date_padding_days=1,
-        employee_ids=matching_employee_ids,
+        employee_ids=matched_ids,
         employee_search=employee_search,
+        search_mode=search_mode,
     )
     agg_logs_sub = build_aggregated_logs_subquery(db, base_calc_sub)
     roster_sub = build_roster_subquery(
-        db, start_date, end_date, employee_ids=matching_employee_ids, employee_search=employee_search
+        db, start_date, end_date, employee_ids=matched_ids, employee_search=employee_search, search_mode=search_mode,
     )
 
     roster_keys = db.query(
@@ -278,10 +268,10 @@ def build_daily_summary_query(
             report_dates,
             true(),
         ).filter(registry_filter)
-        if matching_employee_ids is not None:
+        if matched_ids is not None:
             registry_keys = registry_keys.filter(
                 EmployeeLocalRegistry.employee_id.in_(
-                    select(matching_employee_ids.c.employee_id)
+                    select(matched_ids.c.employee_id)
                 )
             )
 

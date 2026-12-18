@@ -1,4 +1,12 @@
 {
+  "employee_search": {
+    "query": "搜索员工",
+    "mode": "员工搜索模式",
+    "contains": "姓名或编号",
+    "exact_id": "精确编号",
+    "id_prefix": "编号开头",
+    "live_placeholder": "按考勤机编号筛选实时记录"
+  },
   "common": {
     "home": "首页",
     "no_data": "暂无数据",

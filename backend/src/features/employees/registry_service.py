@@ -1,12 +1,13 @@
 from typing import Iterable, Optional
 
-from sqlalchemy import func, true
+from sqlalchemy import func, select, true
 from sqlalchemy.orm import Session
 
 from compat import safe_ilike
 from config import DEMO_MODE
 from database import AttendanceLog, EmployeeLocalRegistry, EmployeeMetadata, EmployeeOffboarding
 from features.daily_summary.invalidation import invalidate_days
+from .search import EmployeeSearchMode, employee_code_filter, employee_record_code_filter
 
 
 SOURCE_EXCEL_SYNCED = "excel_synced"
@@ -174,10 +175,15 @@ def find_employee_ids_for_search(
     return {employee_id for employee_id in found_ids if employee_id}
 
 
-def filter_registry_by_employee_search(query, db: Session, search: Optional[str]):
+def filter_registry_by_employee_search(
+    query, db: Session, search: Optional[str], mode: EmployeeSearchMode = EmployeeSearchMode.CONTAINS,
+):
     search = normalize_employee_id(search)
     if not search:
         return query
+
+    if mode != EmployeeSearchMode.CONTAINS:
+        return query.filter(employee_record_code_filter(db, EmployeeLocalRegistry, search, mode))
 
     words = search.split()
     if not words:
@@ -234,7 +240,22 @@ def employee_keyword_query(db: Session, model, words: list[str]):
     return db.query(model.employee_id.label("employee_id")).filter(*conditions)
 
 
-def employee_search_filter(db: Session, search: str, column):
+def matching_employee_ids(db: Session, term: str, mode: EmployeeSearchMode):
+    sources = (EmployeeLocalRegistry, EmployeeMetadata)
+    if mode == EmployeeSearchMode.CONTAINS:
+        words = term.split()
+        registry, metadata = (employee_keyword_query(db, model, words) for model in sources)
+    else:
+        registry, metadata = (
+            db.query(model.employee_id.label("employee_id")).filter(employee_record_code_filter(db, model, term, mode))
+            for model in sources
+        )
+    return registry.union(metadata).cte("matching_employee_ids")
+
+
+def employee_search_filter(
+    db: Session, search: Optional[str], column, mode: EmployeeSearchMode = EmployeeSearchMode.CONTAINS,
+):
     """
     Returns an SQLAlchemy filter clause matching employees by keyword search.
     The filter is applied to the given `column`.
@@ -242,6 +263,10 @@ def employee_search_filter(db: Session, search: str, column):
     search = normalize_employee_id(search)
     if not search:
         return true()
+
+    if mode != EmployeeSearchMode.CONTAINS:
+        matches = matching_employee_ids(db, search, mode)
+        return column.in_(select(matches.c.employee_id)) | employee_code_filter(db, column, search, mode)
 
     words = search.split()
     if not words:

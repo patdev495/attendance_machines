@@ -13,6 +13,7 @@ from database import EmployeeLocalRegistry, EmployeeOffboarding
 from features.employees.registry_service import (
     SOURCE_LOG_ONLY, SOURCE_MACHINE_ONLY, employee_search_filter, normalize_employee_id,
 )
+from features.employees.search import EmployeeSearchMode
 from features.machines.service import get_users_from_machine
 from shared import hardware
 
@@ -41,7 +42,10 @@ def _machine_roster(ip: str) -> set[str]:
         return employee_ids
 
 
-def verify_report_employees(bind, start_date: date, end_date: date, employee_search: str | None = None) -> None:
+def verify_report_employees(
+    bind, start_date: date, end_date: date, employee_search: str | None = None,
+    search_mode: EmployeeSearchMode = EmployeeSearchMode.CONTAINS,
+) -> None:
     if config.DEMO_MODE:
         return
     try:
@@ -56,7 +60,7 @@ def verify_report_employees(bind, start_date: date, end_date: date, employee_sea
                 .filter(
                     logs.c.work_date.between(start_date, end_date),
                     logs.c.employee_id.not_in(select(EmployeeOffboarding.employee_id)),
-                    employee_search_filter(db, employee_search, logs.c.employee_id),
+                    employee_search_filter(db, employee_search, logs.c.employee_id, search_mode),
                     or_(EmployeeLocalRegistry.employee_id.is_(None),
                         EmployeeLocalRegistry.source_status == SOURCE_LOG_ONLY),
                 )

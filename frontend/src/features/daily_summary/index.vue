@@ -126,6 +126,7 @@ const syncStatus = ref({
 
 const filters = reactive({
   employee_id: '',
+  search_mode: 'contains',
   start_date: '',
   end_date: '',
   status: '',
@@ -184,16 +185,25 @@ const handlePageChange = (newPage) => {
   fetchData()
 }
 
+let detailRequest = null
 const handleViewDetail = async (item) => {
+  detailRequest?.abort()
+  const controller = new AbortController()
+  detailRequest = controller
   selectedDetail.value = item
+  detailLogs.value = []
   detailLoading.value = true
   try {
-    const { data } = await dailySummaryApi.getDetail(item.employee_id, item.attendance_date)
+    const { data } = await dailySummaryApi.getDetail(item.employee_id, item.attendance_date, controller.signal)
+    if (detailRequest !== controller || controller.signal.aborted) return
     detailLogs.value = data
   } catch (e) {
-    console.error('Failed to fetch detail', e)
+    if (!controller.signal.aborted) console.error('Failed to fetch detail', e)
   } finally {
-    detailLoading.value = false
+    if (detailRequest === controller) {
+      detailLoading.value = false
+      detailRequest = null
+    }
   }
 }
 
@@ -272,6 +282,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   summaryRequestController?.abort()
+  detailRequest?.abort()
   syncOperation.dispose()
 })
 </script>

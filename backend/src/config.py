@@ -35,6 +35,10 @@ class Config:
     DAILY_SUMMARY_MODE = os.getenv("DAILY_SUMMARY_MODE", "off").strip().lower()
     DAILY_SUMMARY_POLL_SECONDS = float(os.getenv("DAILY_SUMMARY_POLL_SECONDS", "5"))
     DAILY_SUMMARY_SHADOW_SAMPLE = float(os.getenv("DAILY_SUMMARY_SHADOW_SAMPLE", "0.05"))
+    DAILY_SUMMARY_SEARCH_ROLLOUT = os.getenv("DAILY_SUMMARY_SEARCH_ROLLOUT", "off").strip().lower()
+    DAILY_SUMMARY_SEARCH_MODES = frozenset(
+        mode.strip() for mode in os.getenv("DAILY_SUMMARY_SEARCH_MODES", "exact_id,id_prefix,contains").split(",")
+    )
 
     # DB Settings
     DB_SERVER = os.getenv("DB_SERVER", "192.168.209.18")

@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from database import AttendanceLog, Base, EmployeeDailyShifts, EmployeeLocalRegistry, ShiftDefinition, get_db
+from database import AttendanceLog, Base, EmployeeDailyShifts, EmployeeLocalRegistry, EmployeeMetadata, ShiftDefinition, get_db
 
 
 BACKFILL = Path(__file__).resolve().parents[1] / "scripts" / "backfill_daily_summary.py"
@@ -286,3 +286,92 @@ def test_parallel_backfills_leave_one_result_per_employee_and_work_date(client, 
     assert response.headers["X-Daily-Summary-Source"] == "stored"
     assert response.json()["total_count"] == 1
     assert [row["employee_id"] for row in response.json()["items"]] == ["E1"]
+
+
+def test_daily_summary_prefix_uses_stored_rows_for_each_source_with_matching_pagination(
+    client, summary_database, monkeypatch,
+):
+    from config import config
+
+    path, engine = summary_database
+    next_day = date(2026, 9, 11)
+    with Session(engine) as db:
+        db.add_all([
+            EmployeeLocalRegistry(employee_id="E012", source_status="excel_synced"),
+            EmployeeLocalRegistry(employee_id="E0123", source_status="excel_synced"),
+            EmployeeDailyShifts(employee_id="E012S", work_date=next_day, shift_code="N"),
+            EmployeeMetadata(employee_id="M1", full_emp_id="E012X"),
+        ])
+        tap = datetime(2026, 9, 10, 8)
+        db.add_all(AttendanceLog(employee_id=code, attendance_date=tap.date(), attendance_time=tap,
+                                 machine_ip="192.0.2.1") for code in ("E012R", "M1", "OTHER"))
+        db.commit()
+    result = backfill(path, end=str(next_day))
+    assert result.returncode == 0, result.stdout + result.stderr
+    params = {**RANGE, "end_date": str(next_day), "employee_id": "E012", "search_mode": "id_prefix", "size": 3}
+    paths = []
+    for rollout in ("off", "on"):
+        monkeypatch.setattr(type(config), "DAILY_SUMMARY_SEARCH_ROLLOUT", rollout, raising=False)
+        pages = [client.get("/api/daily-summary", params={**params, "page": page}) for page in (1, 2, 3, 4)]
+        assert [page.headers["X-Daily-Summary-Source"] for page in pages] == ["live" if rollout == "off" else "stored"] * 4
+        paths.append([page.json() for page in pages])
+    assert paths[0] == paths[1]
+    assert [page["total_count"] for page in paths[1]] == [7] * 4
+    assert [[row["employee_id"] for row in page["items"]] for page in paths[1]] == [
+        ["E012", "E0123", "E012S"], ["E012", "E0123", "E012R"], ["M1"], [],
+    ]
+
+
+def test_stored_name_search_keeps_words_in_one_source_and_reads_employee_updates(client, summary_database, monkeypatch):
+    from config import config
+
+    path, engine = summary_database
+    with Session(engine) as db:
+        db.add_all([
+            EmployeeLocalRegistry(employee_id="E1", emp_name="Nguyễn Mai", source_status="excel_synced"),
+            EmployeeLocalRegistry(employee_id="E2", emp_name="Nguyễn", source_status="excel_synced"),
+            EmployeeMetadata(employee_id="E2", emp_name="Mai"),
+        ])
+        db.commit()
+    result = backfill(path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    params = {**RANGE, "employee_id": "Mai Nguyễn", "only_missing": True}
+    monkeypatch.setattr(type(config), "DAILY_SUMMARY_SEARCH_ROLLOUT", "shadow")
+    monkeypatch.setattr(type(config), "DAILY_SUMMARY_SHADOW_SAMPLE", 1.0)
+
+    compared = client.get("/api/daily-summary", params=params)
+    assert compared.headers["X-Daily-Summary-Source"] == "live"
+    assert compared.headers["X-Daily-Summary-Comparison"] == "match"
+    assert [item["employee_id"] for item in compared.json()["items"]] == ["E1"]
+
+    monkeypatch.setattr(type(config), "DAILY_SUMMARY_SEARCH_ROLLOUT", "on")
+    monkeypatch.setattr(type(config), "DAILY_SUMMARY_SEARCH_MODES", frozenset({"exact_id", "id_prefix"}))
+    assert client.get("/api/daily-summary", params=params).headers["X-Daily-Summary-Source"] == "live"
+    monkeypatch.setattr(type(config), "DAILY_SUMMARY_SEARCH_MODES", frozenset({"contains"}))
+    assert client.put("/api/employees/E1", json={"emp_name": "Việt 王"}).status_code == 200
+
+    response = client.get("/api/daily-summary", params={**params, "employee_id": "王 Việt"})
+    assert response.headers["X-Daily-Summary-Source"] == "stored"
+    assert [(row["employee_id"], row["emp_name"]) for row in response.json()["items"]] == [("E1", "Việt 王")]
+
+
+def test_stored_exact_search_falls_back_when_an_overlapping_day_changes(client, summary_database, monkeypatch):
+    from config import config
+
+    path, engine = summary_database
+    day = date.fromisoformat(DAY)
+    next_day = date(2026, 9, 11)
+    result = backfill(path, end=str(next_day))
+    assert result.returncode == 0, result.stdout + result.stderr
+    monkeypatch.setattr(type(config), "DAILY_SUMMARY_SEARCH_ROLLOUT", "on")
+    params = {**RANGE, "end_date": str(next_day), "employee_id": "E1", "search_mode": "exact_id"}
+    assert client.get("/api/daily-summary", params=params).headers["X-Daily-Summary-Source"] == "stored"
+
+    with Session(engine) as db:
+        db.add(AttendanceLog(employee_id="E1", attendance_date=day, attendance_time=datetime(2026, 9, 10, 8),
+                             machine_ip="192.0.2.1"))
+        db.commit()
+
+    response = client.get("/api/daily-summary", params=params)
+    assert response.headers["X-Daily-Summary-Source"] == "live"
+    assert [(row["employee_id"], row["attendance_date"]) for row in response.json()["items"]] == [("E1", DAY)]

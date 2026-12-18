@@ -16,7 +16,8 @@ from typing import Optional
 
 from config import config
 from database import get_db, AttendanceLog, EmployeeLocalRegistry, EmployeeMetadata, ShiftDefinition
-from features.employees.registry_service import SOURCE_LOG_ONLY, employee_search_filter
+from features.employees.registry_service import SOURCE_LOG_ONLY, employee_search_filter, normalize_employee_id
+from features.employees.search import EmployeeSearchMode
 from utils.date_utils import parse_date_robust
 
 from .service import process_summary_rows, sync_employees_full, sync_status, status_lock
@@ -64,6 +65,7 @@ def get_daily_summary(
     status: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
+    search_mode: EmployeeSearchMode = EmployeeSearchMode.CONTAINS,
     db: Session = Depends(get_db)
 ):
     try:
@@ -78,11 +80,18 @@ def get_daily_summary(
 
     bounded = parsed_start and parsed_end and parsed_start <= parsed_end
     if bounded:
-        background_tasks.add_task(verify_report_employees, db.get_bind(), parsed_start, parsed_end, employee_id)
-    shadow = config.DAILY_SUMMARY_MODE == "shadow" and random() < config.DAILY_SUMMARY_SHADOW_SAMPLE
+        background_tasks.add_task(verify_report_employees, db.get_bind(), parsed_start, parsed_end, employee_id, search_mode)
+    term = normalize_employee_id(employee_id)
+    search_rollout = config.DAILY_SUMMARY_SEARCH_ROLLOUT if term else "on"
+    base_mode = config.DAILY_SUMMARY_MODE
+    shadow = "shadow" in (base_mode, search_rollout)
+    can_read_stored = base_mode in {"on", "shadow"} and search_rollout in {"on", "shadow"}
+    eligible = (
+        bounded and (not term or search_mode in config.DAILY_SUMMARY_SEARCH_MODES)
+        and all(value is None or isfinite(value) for value in (min_hours, max_hours))
+    )
     comparison = None
-    eligible = bounded and not employee_id and all(value is None or isfinite(value) for value in (min_hours, max_hours))
-    if eligible and (config.DAILY_SUMMARY_MODE == "on" or shadow):
+    if eligible and can_read_stored and (not shadow or random() < config.DAILY_SUMMARY_SHADOW_SAMPLE):
         stored_started = perf_counter()
         try:
             revisions = ready_revisions(db, parsed_start, parsed_end) if shadow else None
@@ -90,6 +99,7 @@ def get_daily_summary(
                 db, parsed_start, parsed_end, page=page, size=size, machine_ip=machine_ip,
                 shift=shift, department=department, status=status, min_hours=min_hours, max_hours=max_hours,
                 only_missing=only_missing, late_arrival=late_arrival, early_departure=early_departure,
+                employee_search=term, search_mode=search_mode,
             ) if not shadow or revisions is not None else None
             if stored is not None:
                 if not shadow:
@@ -97,7 +107,8 @@ def get_daily_summary(
                     return payload(*stored)
                 comparison = (stored, revisions, (perf_counter() - stored_started) * 1000)
             else:
-                logger.debug("Daily Summary used live data because the stored range was not ready")
+                logger.debug("Daily Summary used live data: range not ready, search_mode=%s search_length=%s",
+                             search_mode, len(term))
         except SQLAlchemyError:
             db.rollback()
             logger.exception("Stored Daily Summary query failed; using live data")
@@ -105,7 +116,7 @@ def get_daily_summary(
     live_started = perf_counter()
 
     parts = build_daily_summary_query(
-        db, parsed_start, parsed_end, employee_search=employee_id
+        db, parsed_start, parsed_end, employee_search=employee_id, search_mode=search_mode,
     )
     query = parts.query
     summary_days = parts.summary_days
@@ -173,8 +184,8 @@ def get_daily_summary(
                 matches = stored == (summary_items, total)
                 response.headers["X-Daily-Summary-Comparison"] = "match" if matches else "mismatch"
                 logger.log(logging.INFO if matches else logging.WARNING,
-                           "Daily Summary comparison match=%s stored_ms=%.1f live_ms=%.1f",
-                           matches, stored_ms, (perf_counter() - live_started) * 1000)
+                           "Daily Summary comparison match=%s stored_ms=%.1f live_ms=%.1f search_mode=%s search_length=%s",
+                           matches, stored_ms, (perf_counter() - live_started) * 1000, search_mode, len(term))
         except SQLAlchemyError:
             logger.exception("Could not validate the Daily Summary comparison")
     return payload(summary_items, total)
@@ -183,6 +194,7 @@ def get_daily_summary(
 def get_daily_detail(
     employee_id: str = Query(...),
     work_date: str = Query(...),
+    exact_employee: bool = False,
     db: Session = Depends(get_db)
 ):
     try:
@@ -197,9 +209,13 @@ def get_daily_detail(
         date_padding_days=1,
     )
 
+    row_employee_id = base_calc_sub.c.employee_id
+    employee_filter = (
+        row_employee_id == employee_id if exact_employee else employee_search_filter(db, employee_id, row_employee_id)
+    )
     logs = db.query(AttendanceLog) \
              .join(base_calc_sub, AttendanceLog.id == base_calc_sub.c.id) \
-             .filter(employee_search_filter(db, employee_id, base_calc_sub.c.employee_id)) \
+             .filter(employee_filter) \
              .filter(base_calc_sub.c.work_date == parsed_work_date) \
              .order_by(AttendanceLog.attendance_time) \
              .all()

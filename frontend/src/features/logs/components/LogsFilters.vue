@@ -8,12 +8,10 @@
           <span>{{ $t('attendance.filters.emp_id') }}</span>
         </label>
         <div class="input-with-icon">
-          <input 
-            id="empIdInput" 
-            v-model="filters.employeeId" 
-            :placeholder="$t('attendance.filters.emp_placeholder')" 
-            @input="handleSearchInput" 
-          />
+          <EmployeeSearchControl input-id="empIdInput" v-model="filters.employeeId" v-model:mode="filters.searchMode"
+            :show-mode="!liveMode"
+            :placeholder="$t(liveMode ? 'employee_search.live_placeholder' : 'attendance.filters.emp_placeholder')"
+            @draft="scheduleChange" @apply="emitChange" @composition-start="cancelSearch" />
         </div>
       </div>
 
@@ -60,9 +58,11 @@
 </template>
 
 <script setup>
-import { reactive, defineProps, defineEmits, ref, onMounted, onUnmounted, watch } from 'vue'
+import { reactive, ref, onMounted, onUnmounted, watch } from 'vue'
 import { getLiveStatus } from '@/features/machines/api'
 import { Search, Cpu, Calendar, RotateCcw } from 'lucide-vue-next'
+import EmployeeSearchControl from '@/components/shared/EmployeeSearchControl.vue'
+import { useDebouncedApply } from '@/composables/useDebouncedApply'
 
 const props = defineProps({
   machines: {
@@ -83,29 +83,22 @@ const emits = defineEmits(['change'])
 
 const filters = reactive({
   employeeId: '',
+  searchMode: 'contains',
   machineIp: '',
   startDate: '',
   endDate: '',
   ...props.initialFilters
 })
 
-let debounceTimer = null
-
-function emitChange() {
+const { applyNow: emitChange, schedule: scheduleChange, cancel: cancelSearch } = useDebouncedApply(() => {
   emits('change', { ...filters })
-}
-
-function handleSearchInput() {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(() => {
-    emitChange()
-  }, 400)
-}
+})
 
 watch(() => props.initialFilters, (newVal) => {
   if (newVal) {
     Object.assign(filters, {
       employeeId: newVal.employee_id || '',
+      searchMode: newVal.search_mode || 'contains',
       machineIp: newVal.machine_ip || '',
       startDate: newVal.start_date || '',
       endDate: newVal.end_date || ''
@@ -115,6 +108,7 @@ watch(() => props.initialFilters, (newVal) => {
 
 function resetFilters() {
   filters.employeeId = ''
+  filters.searchMode = 'contains'
   filters.machineIp = ''
   filters.startDate = ''
   filters.endDate = ''

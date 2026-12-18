@@ -16,9 +16,10 @@ export const dailySummaryApi = {
     return axios.get(API_BASE, { params: cleanParams, signal })
   },
   
-  getDetail(employeeId, workDate) {
+  getDetail(employeeId, workDate, signal) {
     return axios.get(`${API_BASE}/detail`, {
-      params: { employee_id: employeeId, work_date: workDate }
+      params: { employee_id: employeeId, work_date: workDate, exact_employee: true },
+      signal,
     })
   },
   

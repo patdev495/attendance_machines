@@ -1,4 +1,12 @@
 {
+  "employee_search": {
+    "query": "Tìm nhân viên",
+    "mode": "Chế độ tìm nhân viên",
+    "contains": "Tên hoặc mã",
+    "exact_id": "Mã chính xác",
+    "id_prefix": "Mã bắt đầu bằng",
+    "live_placeholder": "Lọc nhật ký trực tiếp theo mã trên máy"
+  },
   "common": {
     "home": "Trang chủ",
     "no_data": "Không có dữ liệu",

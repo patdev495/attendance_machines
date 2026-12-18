@@ -85,11 +85,13 @@
     <div class="filter-bar card glow">
       <div class="search-input-box">
         <Search :size="15" class="search-icon" />
-        <input type="text" v-model="searchQuery" :placeholder="$t('employees.search_placeholder')" @input="resetAndFetchDebounced" />
+        <EmployeeSearchControl v-model="searchQuery" v-model:mode="searchMode"
+          :placeholder="$t('employees.search_placeholder')"
+          @draft="scheduleSearch" @apply="applySearch" @composition-start="cancelSearch" />
       </div>
       <div class="select-box">
         <Filter :size="14" class="filter-icon" />
-        <select v-model="statusFilter" @change="resetAndFetch">
+        <select v-model="statusFilter" @change="applySearch">
           <option value="">{{ $t('attendance.filters.all_status') }}</option>
           <option value="excel_synced">{{ $t('attendance.filters.status_excel') }}</option>
           <option value="machine_only">{{ $t('attendance.filters.status_machine') }}</option>
@@ -178,6 +180,8 @@ import BulkDeleteHardwareModal from './components/BulkDeleteHardwareModal.vue'
 import BulkPushHardwareModal from './components/BulkPushHardwareModal.vue'
 import PrintCardsModal from './components/PrintCardsModal.vue'
 import PaginationBar from '@/components/shared/PaginationBar.vue'
+import EmployeeSearchControl from '@/components/shared/EmployeeSearchControl.vue'
+import { useDebouncedApply } from '@/composables/useDebouncedApply'
 import { dailySummaryApi } from '@/features/daily_summary/api'
 import { useI18n } from 'vue-i18n'
 import { useNotificationStore } from '@/stores/notification.js'
@@ -187,7 +191,9 @@ const notification = useNotificationStore()
 
 const employees = ref([])
 const searchQuery = ref('')
+const searchMode = ref('contains')
 const statusFilter = ref('')
+const appliedFilters = ref({})
 
 const currentPage = ref(1)
 const totalCount = ref(0)
@@ -209,9 +215,7 @@ const bulkActionStatus = ref({
 const fileInput = ref(null)
 
 const exportUrl = computed(() => {
-  const params = new URLSearchParams()
-  if (searchQuery.value) params.append('search', searchQuery.value)
-  if (statusFilter.value) params.append('source_status', statusFilter.value)
+  const params = new URLSearchParams(appliedFilters.value)
   return `/api/employees/export?${params.toString()}`
 })
 
@@ -331,20 +335,22 @@ const startSyncPolling = () => {
   }, 1000)
 }
 
+let employeeRequest = null
 const fetchEmployees = async () => {
+  employeeRequest?.abort()
+  const controller = new AbortController()
+  employeeRequest = controller
   try {
-    const filters = {}
-    if (searchQuery.value) filters.search = searchQuery.value
-    if (statusFilter.value) filters.source_status = statusFilter.value
-    
-    filters.order = idSortOrder.value
-    
-    const result = await employeesApi.getEmployees(filters, currentPage.value, PAGE_SIZE)
+    const filters = { ...appliedFilters.value, order: idSortOrder.value }
+    const result = await employeesApi.getEmployees(filters, currentPage.value, PAGE_SIZE, controller.signal)
+    if (employeeRequest !== controller || controller.signal.aborted) return
     employees.value = result.items
     totalCount.value = result.total_count
     totalPages.value = result.total_pages
   } catch (err) {
-    console.error('Failed to fetch employees:', err)
+    if (!controller.signal.aborted) console.error('Failed to fetch employees:', err)
+  } finally {
+    if (employeeRequest === controller) employeeRequest = null
   }
 }
 
@@ -358,14 +364,14 @@ const resetAndFetch = () => {
   fetchEmployees()
 }
 
-let searchTimeout = null
-const resetAndFetchDebounced = () => {
-  currentPage.value = 1
-  if (searchTimeout) clearTimeout(searchTimeout)
-  searchTimeout = setTimeout(() => {
-    fetchEmployees()
-  }, 400)
-}
+const { applyNow: applySearch, schedule: scheduleSearch, cancel: cancelSearch } = useDebouncedApply(() => {
+  const term = searchQuery.value.trim()
+  appliedFilters.value = {
+    ...(term && { search: term, search_mode: searchMode.value }),
+    ...(statusFilter.value && { source_status: statusFilter.value }),
+  }
+  resetAndFetch()
+})
 
 const handleSort = (key) => {
   if (key === 'id') {
@@ -433,7 +439,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (syncPollInterval) clearInterval(syncPollInterval)
-  if (searchTimeout) clearTimeout(searchTimeout)
+  employeeRequest?.abort()
 })
 </script>
 
@@ -632,15 +638,6 @@ onUnmounted(() => {
 }
 .search-icon {
   color: var(--cyan);
-}
-.search-input-box input {
-  background: transparent;
-  border: none;
-  padding: 9px 0;
-  width: 100%;
-}
-.search-input-box input:focus {
-  box-shadow: none;
 }
 
 .select-box {

@@ -1,4 +1,12 @@
 {
+  "employee_search": {
+    "query": "Search employee",
+    "mode": "Employee search mode",
+    "contains": "Name or code",
+    "exact_id": "Exact code",
+    "id_prefix": "Code starts with",
+    "live_placeholder": "Filter live logs by machine code"
+  },
   "common": {
     "home": "Home",
     "no_data": "No Data",

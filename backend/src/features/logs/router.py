@@ -7,6 +7,7 @@ from typing import Optional
 from database import get_db, AttendanceLog
 from .service import sync_all_machines, sync_status, status_lock
 from features.employees.registry_service import employee_name_map, normalize_employee_id, employee_search_filter
+from features.employees.search import EmployeeSearchMode
 from utils.date_utils import parse_date_robust
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,7 @@ def get_logs(
     end_date: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     size: int = Query(50, ge=1, le=1000),
+    search_mode: EmployeeSearchMode = EmployeeSearchMode.CONTAINS,
     db: Session = Depends(get_db)
 ):
     try:
@@ -32,7 +34,7 @@ def get_logs(
     query = db.query(AttendanceLog)
 
     if employee_id:
-        query = query.filter(employee_search_filter(db, employee_id, AttendanceLog.employee_id))
+        query = query.filter(employee_search_filter(db, employee_id, AttendanceLog.employee_id, search_mode))
     if machine_ip:
         query = query.filter(AttendanceLog.machine_ip == machine_ip)
 

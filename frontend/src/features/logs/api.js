@@ -4,11 +4,11 @@ import axios from 'axios'
 const BASE = '/api/logs'
 
 export const logsApi = {
-  getLogs(params) {
+  getLogs(params, signal) {
     const cleanParams = Object.fromEntries(
       Object.entries(params).filter(([_, v]) => v !== '' && v !== null && v !== undefined)
     )
-    return axios.get(BASE, { params: cleanParams })
+    return axios.get(BASE, { params: cleanParams, signal })
   },
   getDateRange() {
     return axios.get(`${BASE}/date-range`)

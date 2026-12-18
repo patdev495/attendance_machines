@@ -44,12 +44,9 @@
           <Search :size="13" class="label-icon" />
           <span>{{ $t('attendance.filters.emp_id') }}</span>
         </label>
-        <input 
-          id="empIdInput" 
-          v-model="filters.employee_id" 
-          :placeholder="$t('attendance.filters.emp_placeholder')" 
-          @input="handleSearchInput" 
-        />
+        <EmployeeSearchControl input-id="empIdInput" v-model="filters.employee_id" v-model:mode="filters.search_mode"
+          :placeholder="$t('attendance.filters.emp_placeholder')"
+          @draft="handleSearchInput" @apply="emitChange" @composition-start="cancelSearch" />
       </div>
 
       <div class="filter-group">
@@ -158,6 +155,8 @@
 import { ref, reactive, watch, onMounted } from 'vue'
 import { dailySummaryApi } from '../api'
 import { Search, Calendar, Filter, Clock, RotateCcw } from 'lucide-vue-next'
+import EmployeeSearchControl from '@/components/shared/EmployeeSearchControl.vue'
+import { useDebouncedApply } from '@/composables/useDebouncedApply'
 
 const props = defineProps({
   initialFilters: {
@@ -173,6 +172,7 @@ const activePreset = ref('')
 
 const filters = reactive({
   employee_id: '',
+  search_mode: 'contains',
   start_date: '',
   end_date: '',
   status: '',
@@ -185,11 +185,9 @@ const filters = reactive({
   ...props.initialFilters
 })
 
-let debounceTimer = null
-
-const emitChange = () => {
-  emit('change', { ...filters })
-}
+const { applyNow: emitChange, schedule: handleSearchInput, cancel: cancelSearch } = useDebouncedApply(() => {
+  emit('change', { ...filters, employee_id: filters.employee_id.trim() })
+})
 
 const onDateChange = () => {
   activePreset.value = ''
@@ -247,13 +245,6 @@ onMounted(() => {
   fetchShifts()
 })
 
-const handleSearchInput = () => {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(() => {
-    emitChange()
-  }, 400)
-}
-
 watch(() => props.initialFilters, (newVal) => {
   if (newVal) {
     Object.assign(filters, newVal)
@@ -264,6 +255,7 @@ const resetFilters = () => {
   activePreset.value = ''
   Object.assign(filters, {
     employee_id: '',
+    search_mode: 'contains',
     start_date: '',
     end_date: '',
     status: '',

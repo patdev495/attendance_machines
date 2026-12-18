@@ -14,6 +14,7 @@ import openpyxl
 from openpyxl.cell import MergedCell
 from sqlalchemy import func
 from .registry_service import filter_registry_by_employee_search, reconcile_employee_local_registry
+from .search import EmployeeSearchMode
 
 logger = logging.getLogger(__name__)
 
@@ -62,10 +63,13 @@ def update_employee_info(employee_id: str, db_name: str, db: Session):
 
     return {"status": "success", "message": "Updated in DB"}
 
-def export_employees_to_excel(db: Session, search: Optional[str] = None, source_status: Optional[str] = None):
+def export_employees_to_excel(
+    db: Session, search: Optional[str] = None, source_status: Optional[str] = None,
+    *, search_mode: EmployeeSearchMode = EmployeeSearchMode.CONTAINS,
+):
     query = db.query(EmployeeLocalRegistry)
 
-    query = filter_registry_by_employee_search(query, db, search)
+    query = filter_registry_by_employee_search(query, db, search, search_mode)
 
     if source_status:
         query = query.filter(EmployeeLocalRegistry.source_status == source_status)
@@ -74,12 +78,14 @@ def export_employees_to_excel(db: Session, search: Optional[str] = None, source_
     query = query.order_by(EmployeeLocalRegistry.employee_id.asc())
     employees = query.all()
 
-    # Lấy thông tin chấm công gần nhất cho mỗi nhân viên
-    latest_logs = db.query(
+    latest_log_query = db.query(
         AttendanceLog.employee_id,
         func.max(AttendanceLog.attendance_time).label('last_time')
-    ).group_by(AttendanceLog.employee_id).all()
-    latest_log_dict = {log.employee_id: log.last_time for log in latest_logs}
+    ).group_by(AttendanceLog.employee_id)
+    # Scope selective exports without a long IN clause for a full registry export.
+    if 0 < len(employees) <= 500:
+        latest_log_query = latest_log_query.filter(AttendanceLog.employee_id.in_([emp.employee_id for emp in employees]))
+    latest_log_dict = {log.employee_id: log.last_time for log in latest_log_query} if employees else {}
 
     wb = openpyxl.Workbook()
     ws = wb.active
