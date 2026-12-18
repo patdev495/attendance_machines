@@ -32,6 +32,10 @@ DEMO_MODE = os.getenv("DEMO_MODE", "false").lower() == "true"
 MANAGER_PROMOTION_PASSWORD = os.getenv("MANAGER_PROMOTION_PASSWORD", "admin123")
 
 class Config:
+    DAILY_SUMMARY_MODE = os.getenv("DAILY_SUMMARY_MODE", "off").strip().lower()
+    DAILY_SUMMARY_POLL_SECONDS = float(os.getenv("DAILY_SUMMARY_POLL_SECONDS", "5"))
+    DAILY_SUMMARY_SHADOW_SAMPLE = float(os.getenv("DAILY_SUMMARY_SHADOW_SAMPLE", "0.05"))
+
     # DB Settings
     DB_SERVER = os.getenv("DB_SERVER", "192.168.209.18")
     DB_NAME = os.getenv("DB_NAME", "MIS")

@@ -21,6 +21,7 @@ import asyncio
 from features.logs.router import router as logs_router
 from features.daily_summary.router import router as daily_summary_router
 from features.daily_summary.export_jobs import export_job_lifespan
+from features.daily_summary.projection_worker import projection_lifespan
 from features.employees.router import router as employees_router
 from features.machines.router import router as machines_router
 from features.shift_definitions.router import router as shift_router
@@ -51,7 +52,7 @@ async def lifespan(app: FastAPI):
         live_monitor.start()
         _logger.info(f"[STARTUP] LiveMonitorManager started — monitoring active")
     
-    async with export_job_lifespan():
+    async with export_job_lifespan(), projection_lifespan():
         yield
     
     # Shutdown

@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer, String, Unicode, DateTime, Date, Time, Boolean, Float, func
+from sqlalchemy import create_engine, Column, BigInteger, Integer, String, Unicode, DateTime, Date, Time, Boolean, Float, func
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, Mapped
 from config import config, DEMO_MODE
@@ -127,6 +127,33 @@ class EmployeeDailyShifts(Base):
 # Centralized dictionary for all attendance codes (N, D, P, R, 4N4P, etc.)
 # Stores timing rules and payroll/leave logic per code.
 # ──────────────────────────────────────────────────────────────────────────────
+class DailySummaryCoverage(Base):
+    __tablename__ = "DailySummaryCoverage"
+    work_date = Column(Date, primary_key=True)
+    source_revision = Column(BigInteger, nullable=False)
+    published_revision = Column(BigInteger, nullable=True)
+    calculation_version = Column(Integer, nullable=True)
+    invalidated_at = Column(DateTime, nullable=False)
+    published_at = Column(DateTime, nullable=True)
+
+
+class DailySummaryFact(Base):
+    __tablename__ = "DailySummaryFacts"
+    work_date = Column(Date, primary_key=True)
+    employee_id = Column(String(50), primary_key=True)
+    first_tap = Column(DateTime, nullable=True)
+    last_tap = Column(DateTime, nullable=True)
+    tap_count = Column(Integer, nullable=False)
+    machine_ip = Column(String(50), nullable=True)
+    shift = Column(String(10), nullable=False)
+    assigned_shift = Column(String(10), nullable=True)
+    daily_shift_code = Column(String(10), nullable=True)
+    work_hours = Column(Float, nullable=False)
+    minutes_late = Column(Integer, nullable=False)
+    minutes_early_leave = Column(Integer, nullable=False)
+    matches_missing_filter = Column(Boolean, nullable=False)
+
+
 class ShiftDefinition(Base):
     __tablename__ = "ShiftDefinitions"
     shift_code      = Column(Unicode(50), primary_key=True)
@@ -224,3 +251,6 @@ def get_meal_db():
         yield db
     finally:
         db.close()
+
+
+from features.daily_summary import invalidation  # noqa: E402,F401 - registers transactional source tracking.

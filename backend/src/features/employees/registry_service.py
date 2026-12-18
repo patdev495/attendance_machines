@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from compat import safe_ilike
 from config import DEMO_MODE
 from database import AttendanceLog, EmployeeLocalRegistry, EmployeeMetadata, EmployeeOffboarding
+from features.daily_summary.invalidation import invalidate_days
 
 
 SOURCE_EXCEL_SYNCED = "excel_synced"
@@ -48,6 +49,10 @@ def _apply_excel_metadata(registry_entry: EmployeeLocalRegistry, metadata: Emplo
 
 
 def mark_employees_log_only(db: Session, employee_ids: set[str]) -> set[str]:
+    if not employee_ids:
+        return set()
+    # The bulk UPDATE bypasses the ORM flush listener that tracks source changes.
+    invalidate_days(db)
     marked = set()
     ordered_ids = sorted(employee_ids)
     # Keep the IN clauses below SQL Server's parameter limit.

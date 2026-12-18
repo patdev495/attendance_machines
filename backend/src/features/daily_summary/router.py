@@ -2,20 +2,26 @@ import io
 import logging
 import anyio
 from itertools import batched
-from fastapi import APIRouter, Depends, Query, HTTPException, BackgroundTasks, UploadFile, File
+from math import isfinite
+from random import random
+from time import perf_counter
+from fastapi import APIRouter, Depends, Query, HTTPException, BackgroundTasks, UploadFile, File, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import func, desc
 from starlette.concurrency import run_in_threadpool
 from typing import Optional
 
+from config import config
 from database import get_db, AttendanceLog, EmployeeLocalRegistry, EmployeeMetadata, ShiftDefinition
 from features.employees.registry_service import SOURCE_LOG_ONLY, employee_search_filter
 from utils.date_utils import parse_date_robust
 
 from .service import process_summary_rows, sync_employees_full, sync_status, status_lock
 from .employee_verification import verify_report_employees
+from .projection import load_stored_page, ready_revisions
 from .export_service import run_export_task
 from .export_jobs import ExportJobs, ExportError, get_export_jobs
 from .schema import ExportMode
@@ -43,6 +49,7 @@ def get_unique_shifts(db: Session = Depends(get_db)):
 @router.get("")
 def get_daily_summary(
     background_tasks: BackgroundTasks,
+    response: Response,
     start_date: Optional[str] = Query(None),
     end_date: Optional[str] = Query(None),
     employee_id: Optional[str] = Query(None),
@@ -64,6 +71,38 @@ def get_daily_summary(
         parsed_end = parse_date_robust(end_date)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    def payload(items, total):
+        return {"items": items, "total_count": total, "total_pages": (total + size - 1) // size,
+                "page": page, "size": size}
+
+    bounded = parsed_start and parsed_end and parsed_start <= parsed_end
+    if bounded:
+        background_tasks.add_task(verify_report_employees, db.get_bind(), parsed_start, parsed_end, employee_id)
+    shadow = config.DAILY_SUMMARY_MODE == "shadow" and random() < config.DAILY_SUMMARY_SHADOW_SAMPLE
+    comparison = None
+    eligible = bounded and not employee_id and all(value is None or isfinite(value) for value in (min_hours, max_hours))
+    if eligible and (config.DAILY_SUMMARY_MODE == "on" or shadow):
+        stored_started = perf_counter()
+        try:
+            revisions = ready_revisions(db, parsed_start, parsed_end) if shadow else None
+            stored = load_stored_page(
+                db, parsed_start, parsed_end, page=page, size=size, machine_ip=machine_ip,
+                shift=shift, department=department, status=status, min_hours=min_hours, max_hours=max_hours,
+                only_missing=only_missing, late_arrival=late_arrival, early_departure=early_departure,
+            ) if not shadow or revisions is not None else None
+            if stored is not None:
+                if not shadow:
+                    response.headers["X-Daily-Summary-Source"] = "stored"
+                    return payload(*stored)
+                comparison = (stored, revisions, (perf_counter() - stored_started) * 1000)
+            else:
+                logger.debug("Daily Summary used live data because the stored range was not ready")
+        except SQLAlchemyError:
+            db.rollback()
+            logger.exception("Stored Daily Summary query failed; using live data")
+    response.headers["X-Daily-Summary-Source"] = "live"
+    live_started = perf_counter()
 
     parts = build_daily_summary_query(
         db, parsed_start, parsed_end, employee_search=employee_id
@@ -127,16 +166,18 @@ def get_daily_summary(
         summary_items = process_summary_rows(results, rules_pool=rules_pool, db=db)
 
 
-    if parsed_start and parsed_end and parsed_start <= parsed_end:
-        background_tasks.add_task(verify_report_employees, db.get_bind(), parsed_start, parsed_end, employee_id)
-
-    return {
-        "items": summary_items,
-        "total_count": total,
-        "total_pages": (total + size - 1) // size,
-        "page": page,
-        "size": size
-    }
+    if comparison is not None:
+        stored, revisions, stored_ms = comparison
+        try:
+            if ready_revisions(db, parsed_start, parsed_end) == revisions:
+                matches = stored == (summary_items, total)
+                response.headers["X-Daily-Summary-Comparison"] = "match" if matches else "mismatch"
+                logger.log(logging.INFO if matches else logging.WARNING,
+                           "Daily Summary comparison match=%s stored_ms=%.1f live_ms=%.1f",
+                           matches, stored_ms, (perf_counter() - live_started) * 1000)
+        except SQLAlchemyError:
+            logger.exception("Could not validate the Daily Summary comparison")
+    return payload(summary_items, total)
 
 @router.get("/detail")
 def get_daily_detail(

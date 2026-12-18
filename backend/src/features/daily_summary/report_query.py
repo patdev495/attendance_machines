@@ -308,6 +308,7 @@ def build_daily_summary_query(
         summary_days.c.work_date,
         summary_days.c.first_tap,
         summary_days.c.last_tap,
+        summary_days.c.machine_ip,
         func.coalesce(summary_days.c.tap_count, 0).label("tap_count"),
         effective_shift.label("shift"),
         assigned_shift.label("assigned_shift"),

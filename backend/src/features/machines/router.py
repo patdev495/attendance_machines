@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from typing import List, Optional, cast, Dict, Any
 from datetime import datetime
 from database import get_db, EmployeeMetadata, EmployeeLocalRegistry, EmployeeOffboarding
+from features.daily_summary.invalidation import invalidate_days
 from features.employees.registry_service import SOURCE_EXCEL_SYNCED, SOURCE_LOG_ONLY
 from config import DEMO_MODE, MANAGER_PROMOTION_PASSWORD
 import secrets
@@ -327,6 +328,8 @@ def delete_machine_employee(ip: str, employee_id: str, db: Session = Depends(get
     if not result.startswith("Success:"):
         raise HTTPException(status_code=502, detail=result)
 
+    # The bulk UPDATE changes which Employees contribute days without Raw Logs.
+    invalidate_days(db)
     changed = db.query(EmployeeLocalRegistry).filter_by(
         employee_id=employee_id, source_status=SOURCE_EXCEL_SYNCED,
     ).update({EmployeeLocalRegistry.source_status: SOURCE_LOG_ONLY})

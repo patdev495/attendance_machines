@@ -2,11 +2,34 @@ import sys
 from pathlib import Path
 from datetime import datetime
 
+from sqlalchemy import text
+
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from database import AttendanceLog
+
+
+def test_raw_logs_page_newest_id_first_when_timestamps_match(client, db_session):
+    timestamp = datetime(2026, 7, 10, 8)
+    db_session.add_all([
+        AttendanceLog(id=key, employee_id=str(key), attendance_date=timestamp.date(),
+                      attendance_time=timestamp, machine_ip="192.0.2.1")
+        for key in (101, 103, 102)
+    ])
+    db_session.flush()
+    # A valid deployment index orders equal timestamps by ascending ID.
+    db_session.execute(text("DROP INDEX ix_AttendanceLogs_attendance_time"))
+    db_session.execute(text(
+        'CREATE INDEX raw_logs_machine_export ON "AttendanceLogs" (attendance_time DESC, id ASC)'
+    ))
+
+    first = client.get("/api/logs", params={"size": 2, "page": 1}).json()
+    second = client.get("/api/logs", params={"size": 2, "page": 2}).json()
+    assert [[row["id"] for row in result["items"]] for result in (first, second)] == [
+        [103, 102], [101],
+    ]
 
 
 def test_get_date_range_empty(client):

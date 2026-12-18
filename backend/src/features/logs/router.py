@@ -2,13 +2,11 @@ from fastapi import APIRouter, Depends, Query, BackgroundTasks, WebSocket, WebSo
 import logging
 from sqlalchemy.orm import Session
 from shared.socket_manager import manager
-from sqlalchemy import func, desc
 from typing import Optional
-from datetime import date as date_type
 
 from database import get_db, AttendanceLog
 from .service import sync_all_machines, sync_status, status_lock
-from features.employees.registry_service import employee_name_map, find_employee_ids_for_search, normalize_employee_id, employee_search_filter
+from features.employees.registry_service import employee_name_map, normalize_employee_id, employee_search_filter
 from utils.date_utils import parse_date_robust
 
 logger = logging.getLogger(__name__)
@@ -44,7 +42,7 @@ def get_logs(
         query = query.filter(AttendanceLog.attendance_date <= parsed_end)
 
     total = query.count()
-    logs = query.order_by(desc(AttendanceLog.attendance_time)) \
+    logs = query.order_by(AttendanceLog.attendance_time.desc(), AttendanceLog.id.desc()) \
                 .offset((page - 1) * size) \
                 .limit(size) \
                 .all()
