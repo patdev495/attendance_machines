@@ -80,17 +80,26 @@ class ExportJobs:
     def finish(self, job_id, error=None, path=None, cancelled=False):
         with self._lock:
             cancelled = cancelled or self._jobs[job_id]["state"] == "cancelling" and error is None
-            self._jobs[job_id].update(
-                state="failed" if error else "cancelled" if cancelled else "ready",
-                progress=0 if error or cancelled else 100, error=error,
-            )
-            if self._active == job_id:
-                self._active = None
-            self._finished[job_id] = time.monotonic()
-            if path is not None and not cancelled and not error:
-                self._files[job_id] = Path(path)
-                return True
-            return False
+            if path is None or not (cancelled or error):
+                return self._finish_locked(job_id, error, cancelled, path)
+
+        # Cancellation can arrive during worker cleanup. Keep the slot reserved
+        # while removing the file, without holding the lock during filesystem I/O.
+        self.discard(path)
+        with self._lock:
+            return self._finish_locked(job_id, error, cancelled, None)
+
+    def _finish_locked(self, job_id, error, cancelled, path):
+        self._jobs[job_id].update(
+            state="failed" if error else "cancelled" if cancelled else "ready",
+            progress=0 if error or cancelled else 100, error=error,
+        )
+        if self._active == job_id:
+            self._active = None
+        self._finished[job_id] = time.monotonic()
+        if path is not None:
+            self._files[job_id] = Path(path)
+        return path is not None
 
     def claim_download(self, job_id):
         self.sweep()

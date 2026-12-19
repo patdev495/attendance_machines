@@ -1,14 +1,14 @@
 import logging
 import tempfile
-from pathlib import Path
+from contextlib import ExitStack
 from datetime import date, timedelta
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Border, Font, NamedStyle, PatternFill, Side
-from openpyxl.utils import get_column_letter
+from pathlib import Path
 
+from config import config
 from database import EmployeeLocalRegistry, EmployeeOffboarding, ShiftDefinition, AttendanceLog, SessionLocal
 
 from features.employees.registry_service import SOURCE_LOG_ONLY
+from . import export_workbook
 from .day_calculation import calculate_day
 from .report_query import build_daily_summary_query
 from .export_jobs import ExportCancelled
@@ -68,7 +68,7 @@ def _sheet2_headers():
 
 def run_export_task(start_date: date, end_date: date, view_mode: str, jobs, job_id: str):
     db = None
-    wb = None
+    workbook_resources = ExitStack()
     result_path = None
     error = None
     cancelled = False
@@ -207,42 +207,19 @@ def run_export_task(start_date: date, end_date: date, view_mode: str, jobs, job_
             dates_list.append(curr)
             curr += timedelta(days=1)
 
-        wb = Workbook()
-        grid_line = Side(style="thin", color="FFB8C7D8")
-        center = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        wb.add_named_style(NamedStyle(
-            name="Attendance Data", alignment=center,
-            border=Border(left=grid_line, right=grid_line, top=grid_line, bottom=grid_line),
-        ))
-        wb.add_named_style(NamedStyle(
-            name="Attendance Header", alignment=center,
-            border=Border(
-                left=grid_line, right=grid_line, top=grid_line,
-                bottom=Side(style="medium", color="FF587493"),
-            ),
-            font=Font(bold=True, color="FF19334D"),
-            fill=PatternFill(fill_type="solid", fgColor="FFE2EDF8"),
-        ))
-        ws = wb.active
-        if ws is None:
-            ws = wb.create_sheet()
-        ws.title = "Attendance Export"
-        # Column 7 renamed to "Chỉ số", and real "Ghi chú" added at the end
-        headers = ["Mã máy", "Mã công ty", "Tên nhân viên", "Phòng ban", "Nhóm", "Ngày vào làm", "Chỉ số"]
-        for d in dates_list: headers.append(f"{d.day}/{d.month}")
-        headers.append("Ghi chú")
-        ws.append(headers)
-
-        for cell in ws[1]:
-            cell.style = "Attendance Header"
-
         jobs.checkpoint(job_id, "sheet1", 20)
-
-        current_row = 2
-        # Keep Sheet 1 indicator labels and values aligned across all view modes.
-        all_indicators = _sheet1_indicators(view_mode)
-
-        num_rows = len(all_indicators)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".xlsx", prefix="Attendance_Export_Temp_") as tmp:
+            result_path = Path(tmp.name)
+        workbook = workbook_resources.enter_context(
+            export_workbook.open_workbook(config.DAILY_SUMMARY_EXPORT_WRITER, result_path)
+        )
+        ws = workbook.add_sheet("Attendance Export")
+        ws.write_row([
+            "Mã máy", "Mã công ty", "Tên nhân viên", "Phòng ban", "Nhóm", "Ngày vào làm", "Chỉ số",
+            *(f"{d.day}/{d.month}" for d in dates_list), "Ghi chú",
+        ])
+        indicators = _sheet1_indicators(view_mode)
+        missing_day = ["-"] * len(indicators)
 
         for idx, emp_id in enumerate(sorted_emp_ids):
             jobs.checkpoint(job_id)
@@ -258,42 +235,21 @@ def run_export_task(start_date: date, end_date: date, view_mode: str, jobs, job_
             emp_group = emp_m.group_name if emp_m and emp_m.group_name else "-"
             emp_start = emp_m.start_date.strftime("%d/%m/%Y") if emp_m and emp_m.start_date else "-"
 
-            for r_offset in range(num_rows):
-                r_idx = current_row + r_offset
-
-                full_id_val = emp_data_info.get("full_id") or "-"
-                vals = [emp_id, full_id_val, emp_name, emp_dept, emp_group, emp_start, all_indicators[r_offset]]
-                for c_idx, val in enumerate(vals, 1):
-                    ws.cell(row=r_idx, column=c_idx, value=val).style = "Attendance Data"
-
-            # Fill in notes in the last column of the first row of each employee block
-            notes_str = ""
-            for d in dates_list:
-                if d in emp_data and emp_data[d].get("note"):
-                    if notes_str: notes_str += "; "
-                    notes_str += f"{d.day}/{d.month}: {emp_data[d]['note']}"
-
-            notes_col = len(dates_list) + 8
-            ws.cell(row=current_row, column=notes_col, value=notes_str or "-").style = "Attendance Data"
-            for i in range(1, num_rows):
-                ws.cell(row=current_row+i, column=notes_col, value="").style = "Attendance Data"
-
-            for date_idx, d in enumerate(dates_list):
-                col = date_idx + 8 # Date columns start after "Chỉ số" (Column 7)
-                vals = _sheet1_values(emp_data[d], view_mode) if d in emp_data else ["-"] * num_rows
-                for i, value in enumerate(vals):
-                    ws.cell(row=current_row+i, column=col, value=value).style = "Attendance Data"
-            current_row += num_rows
+            metadata = [emp_id, emp_data_info.get("full_id") or "-", emp_name, emp_dept, emp_group, emp_start]
+            notes = "; ".join(
+                f"{d.day}/{d.month}: {emp_data[d]['note']}"
+                for d in dates_list if d in emp_data and emp_data[d].get("note")
+            )
+            day_columns = [
+                _sheet1_values(emp_data[d], view_mode) if d in emp_data else missing_day
+                for d in dates_list
+            ]
+            for index, (indicator, *day_values) in enumerate(zip(indicators, *day_columns)):
+                ws.write_row([*metadata, indicator, *day_values, (notes or "-") if index == 0 else ""])
 
         jobs.checkpoint(job_id, "sheet2", 50)
-        ws2 = wb.create_sheet(title="Thông tin chi tiết")
-        # Added "Ngày vào làm" & Lunch Monitoring columns to Sheet 2
-        ws2.append(_sheet2_headers())
-
-        for cell in ws2[1]:
-            cell.style = "Attendance Header"
-
-        ws2_row = 2
+        ws2 = workbook.add_sheet("Thông tin chi tiết")
+        ws2.write_row(_sheet2_headers())
         for idx, emp_id in enumerate(sorted_emp_ids):
             jobs.checkpoint(job_id)
 
@@ -328,16 +284,11 @@ def run_export_task(start_date: date, end_date: date, view_mode: str, jobs, job_
                     ds.get("ot_normal_night", 0), ds.get("ot_holiday_night", 0), ds.get("ot_rotation_night", 0),
                     ds["note"],
                 ]
-
-
-                for c_idx, val in enumerate(row_data, 1):
-                    ws2.cell(row=ws2_row, column=c_idx, value=val).style = "Attendance Data"
-
-                ws2_row += 1
+                ws2.write_row(row_data)
 
         jobs.checkpoint(job_id, "sheet3", 75)
         ws3_title = f"Bảng công {start_date.strftime('%d.%m')}-{end_date.strftime('%d.%m')}"
-        ws3 = wb.create_sheet(title=ws3_title[:31]) # Excel sheet names are limited to 31 chars
+        ws3 = workbook.add_sheet(ws3_title[:31])
 
         ws3_headers = [
             "Mã máy", "Mã công ty", "Tên nhân viên", "Phòng ban", "Nhóm", "Ngày vào làm",
@@ -349,11 +300,9 @@ def run_export_task(start_date: date, end_date: date, view_mode: str, jobs, job_
             "Tổng TC thường - ca ngày", "Tổng TC lễ - ca ngày", "Tổng TC luân phiên - ca ngày",
             "Tổng TC thường - ca đêm", "Tổng TC lễ - ca đêm", "Tổng TC luân phiên - ca đêm"
         ]
-        ws3.append(ws3_headers)
-        for cell in ws3[1]:
-            cell.style = "Attendance Header"
+        ws3.write_row(ws3_headers)
 
-        for row_idx, emp_id in enumerate(sorted_emp_ids, start=2):
+        for emp_id in sorted_emp_ids:
             jobs.checkpoint(job_id)
             emp_info = processed_data[emp_id]
             emp_m = emp_meta.get(emp_id)
@@ -416,27 +365,14 @@ def run_export_task(start_date: date, end_date: date, view_mode: str, jobs, job_
                 round(sum_otnd, 2), round(sum_othd, 2), round(sum_otrd, 2),
                 round(sum_otnn, 2), round(sum_othn, 2), round(sum_otrn, 2)
             ]
-            for col_idx, value in enumerate(row_data_ws3, start=1):
-                ws3.cell(row=row_idx, column=col_idx, value=value).style = "Attendance Data"
+            ws3.write_row(row_data_ws3)
 
-        for sheet in [ws, ws2, ws3]:
+        for sheet in (ws, ws2, ws3):
             jobs.checkpoint(job_id, "formatting", 90)
-            for col_idx in range(1, sheet.max_column + 1):
-                column_letter = get_column_letter(col_idx)
-                max_length = 0
-                for row_idx in range(1, min(sheet.max_row, 20) + 1):
-                    val = sheet.cell(row=row_idx, column=col_idx).value
-                    if val:
-                        length = max(len(line) for line in str(val).split('\n'))
-                        if length > max_length: max_length = length
-
-                adjusted_width = (max_length + 4) * 1.1
-                sheet.column_dimensions[column_letter].width = min(adjusted_width, 60)
+            sheet.format_columns()
 
         jobs.checkpoint(job_id, "saving", 95)
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".xlsx", prefix="Attendance_Export_Temp_") as tmp:
-            result_path = Path(tmp.name)
-        wb.save(result_path)
+        export_workbook.save_workbook(workbook, result_path)
         jobs.checkpoint(job_id)
     except ExportCancelled:
         cancelled = True
@@ -444,16 +380,11 @@ def run_export_task(start_date: date, end_date: date, view_mode: str, jobs, job_
         logger.exception("Daily Summary export %s failed", job_id)
         error = "export_failed"
     finally:
-        for resource in (wb, db):
+        for resource in (workbook_resources, db):
             if resource is not None:
                 try:
                     resource.close()
                 except Exception:
                     logger.exception("Could not close export resource for %s", job_id)
                     error = "export_failed"
-        if result_path is not None and (error or cancelled):
-            jobs.discard(result_path)
-            result_path = None
-        published = jobs.finish(job_id, error=error, cancelled=cancelled, path=result_path)
-        if result_path is not None and not published:
-            jobs.discard(result_path)
+        jobs.finish(job_id, error=error, cancelled=cancelled, path=result_path)

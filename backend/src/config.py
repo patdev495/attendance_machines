@@ -33,6 +33,7 @@ MANAGER_PROMOTION_PASSWORD = os.getenv("MANAGER_PROMOTION_PASSWORD", "admin123")
 
 class Config:
     DAILY_SUMMARY_MODE = os.getenv("DAILY_SUMMARY_MODE", "off").strip().lower()
+    DAILY_SUMMARY_EXPORT_WRITER = os.getenv("DAILY_SUMMARY_EXPORT_WRITER", "openpyxl").strip().lower()
     DAILY_SUMMARY_POLL_SECONDS = float(os.getenv("DAILY_SUMMARY_POLL_SECONDS", "5"))
     DAILY_SUMMARY_SHADOW_SAMPLE = float(os.getenv("DAILY_SUMMARY_SHADOW_SAMPLE", "0.05"))
     DAILY_SUMMARY_SEARCH_ROLLOUT = os.getenv("DAILY_SUMMARY_SEARCH_ROLLOUT", "off").strip().lower()

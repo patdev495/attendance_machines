@@ -22,9 +22,9 @@ config.config.AUDIO_DIR = runtime / "audio"
 config.config.MACHINES_FILE = runtime / "machines.txt"
 config.config.MACHINES_FILE.write_text("", encoding="utf-8")
 
-from openpyxl.workbook.workbook import Workbook
 from sqlalchemy.orm import Session
 from database import engine, EmployeeLocalRegistry, AttendanceLog
+from features.daily_summary import export_workbook
 from main import app
 
 
@@ -36,7 +36,7 @@ async def identify_isolated_server(request, call_next):
 
 
 # Control only external workbook I/O, without test-only production endpoints.
-save = Workbook.save
+save = export_workbook.save_workbook
 
 
 def controlled_save(workbook, path):
@@ -47,7 +47,7 @@ def controlled_save(workbook, path):
     raise TimeoutError("Browser test did not release workbook I/O")
 
 
-Workbook.save = controlled_save
+export_workbook.save_workbook = controlled_save
 
 
 @asynccontextmanager

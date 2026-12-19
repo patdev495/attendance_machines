@@ -23,6 +23,19 @@ Cleanup runs periodically while the app is alive and at graceful shutdown.
 An abrupt process/OS crash can leave an OS temporary file; attempts are not
 recovered after restart.
 
+## Workbook writer
+
+`DAILY_SUMMARY_EXPORT_WRITER=openpyxl` is the default. Set it to `xlsxwriter`
+in `backend/.env` and restart to enable sequential row writing. Both settings
+use the same attendance calculations, sheet layout, endpoints and job states.
+XlsxWriter writes sheet XML to a per-export directory in the system temporary
+location, so that volume needs space for both the XML and the final XLSX
+during packaging. Cleanup runs before the active slot is released.
+
+Use staging to compare calendar-month exports before enabling the writer in
+production. To roll back, wait for the current job to finish, restore
+`DAILY_SUMMARY_EXPORT_WRITER=openpyxl` and restart the service.
+
 ## HTTP contract
 
 - `POST /api/daily-summary/export`: period and `view_mode=time|hours|both`, returns
